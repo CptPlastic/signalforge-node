@@ -213,16 +213,42 @@ func (rs RadioSet) IsGroupsMode() bool {
 
 // ListCallsParams configures filtering and sorting for ListCalls.
 type ListCallsParams struct {
-	Limit       int
-	SortBy      string
-	Order       string
-	Search      string
-	Group       string
-	Offset      int
-	UserID      string
-	OnlyUnowned bool
-	Talkgroups  []int
-	Groups      []string
+	Limit         int
+	SortBy        string
+	Order         string
+	Search        string
+	Group         string
+	Offset        int
+	UserID        string
+	OnlyUnowned   bool
+	Talkgroups    []int
+	Groups        []string
+	AfterID       int64
+	From          int64
+	To            int64
+	SourceIDs     []string
+	SystemLabel   string
+	Frequency     int
+	MinFrequency  int
+	MaxFrequency  int
+	MinDuration   float64
+	MaxDuration   float64
+	HasTranscript *bool
+}
+
+// CallLogAPIKey is a user-owned, read-only credential for Call Log ingest.
+// APIKey is populated only at creation time and is never stored in plaintext.
+type CallLogAPIKey struct {
+	ID          string   `json:"id"`
+	UserID      string   `json:"userId,omitempty"`
+	Label       string   `json:"label"`
+	KeyPrefix   string   `json:"keyPrefix"`
+	APIKey      string   `json:"apiKey,omitempty"`
+	SourceIDs   []string `json:"sourceIds"`
+	RadioSetIDs []string `json:"radioSetIds"`
+	CreatedAt   int64    `json:"createdAt"`
+	LastUsedAt  int64    `json:"lastUsedAt"`
+	RevokedAt   int64    `json:"revokedAt,omitempty"`
 }
 
 // FederatedCall is a call payload shared between trusted hubs.

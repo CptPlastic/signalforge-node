@@ -30,6 +30,7 @@ func NewRouter(logger *slog.Logger, cfg config.Config, db *database.DB) http.Han
 	handle.startIncidentSignalPoller()
 	handle.startTalkgroupResolutionLoop()
 	r.Use(handle.withUserContext)
+	r.Use(handle.restrictCallLogAPIKey)
 
 	// Long-lived connections — no request timeout.
 	r.Get("/ws", handle.handleWebSocket)
@@ -89,6 +90,11 @@ func NewRouter(logger *slog.Logger, cfg config.Config, db *database.DB) http.Han
 		r.Get("/api/v1/calls", handle.handleListCalls)
 		r.Get("/api/v1/conversations", handle.handleListConversations)
 		r.Get("/api/v1/calls/{id}/audio", handle.handleCallAudio)
+		r.Get("/api/v1/call-log/keys", handle.handleListCallLogAPIKeys)
+		r.Post("/api/v1/call-log/keys", handle.handleCreateCallLogAPIKey)
+		r.Delete("/api/v1/call-log/keys/{id}", handle.handleRevokeCallLogAPIKey)
+		r.Get("/api/v1/call-log", handle.handleListCallLog)
+		r.Get("/api/v1/call-log/{id}", handle.handleGetCallLog)
 		r.Post("/internal/transcription/jobs/claim", handle.handleClaimTranscriptionJob)
 		r.Get("/internal/transcription/jobs/{id}/audio", handle.handleTranscriptionJobAudio)
 		r.Post("/internal/transcription/jobs/{id}/complete", handle.handleCompleteTranscriptionJob)

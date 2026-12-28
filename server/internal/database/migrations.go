@@ -338,6 +338,24 @@ func (d *DB) migrate() error {
 		CREATE UNIQUE INDEX IF NOT EXISTS idx_incident_integrations_incident_kind ON incident_integrations(incident_id, kind);
 		ALTER TABLE incident_integrations ADD COLUMN IF NOT EXISTS bot_instance_id TEXT NOT NULL DEFAULT '';
 		CREATE INDEX IF NOT EXISTS idx_incident_integrations_bot_instance ON incident_integrations(bot_instance_id);
+
+		-- Read-only Call Log API keys for alert watchers and external ingest.
+		-- Secrets are stored as SHA-256 hashes; only the prefix is retained for display.
+		CREATE TABLE IF NOT EXISTS call_log_api_keys (
+			id            TEXT PRIMARY KEY,
+			user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			label         TEXT NOT NULL DEFAULT '',
+			key_prefix    TEXT NOT NULL,
+			key_hash      TEXT NOT NULL UNIQUE,
+			source_ids    JSONB NOT NULL DEFAULT '[]'::jsonb,
+			radio_set_ids JSONB NOT NULL DEFAULT '[]'::jsonb,
+			created_at    BIGINT NOT NULL,
+			last_used_at  BIGINT NOT NULL DEFAULT 0,
+			revoked_at    BIGINT NOT NULL DEFAULT 0
+		);
+		CREATE INDEX IF NOT EXISTS idx_call_log_api_keys_user ON call_log_api_keys(user_id, created_at DESC);
+		CREATE INDEX IF NOT EXISTS idx_call_log_api_keys_hash ON call_log_api_keys(key_hash);
+		CREATE INDEX IF NOT EXISTS idx_calls_id_datetime ON calls(id, datetime);
 	`)
 	return err
 }

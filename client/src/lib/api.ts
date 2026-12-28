@@ -248,12 +248,31 @@ export type FederationPeerStatus = {
 export type CallQuery = {
   limit?: number
   offset?: number
-  sort?: 'datetime' | 'duration' | 'frequency' | 'talkgroup'
+  sort?: 'datetime' | 'duration' | 'frequency' | 'talkgroup' | 'id'
   order?: 'asc' | 'desc'
   q?: string
   group?: string
   groups?: string[]
   talkgroups?: number[]
+  sourceId?: string
+  radioSetId?: string
+  from?: number
+  to?: number
+  hasTranscript?: boolean
+  afterId?: number
+}
+
+export type CallLogAPIKey = {
+  id: string
+  userId?: string
+  label: string
+  keyPrefix: string
+  apiKey?: string
+  sourceIds: string[]
+  radioSetIds: string[]
+  createdAt: number
+  lastUsedAt: number
+  revokedAt?: number
 }
 
 export type TalkgroupSetting = {
@@ -496,6 +515,12 @@ function buildQuery(params: CallQuery = {}): string {
   if (params.group) query.set('group', params.group)
   if (params.groups && params.groups.length > 0) query.set('groups', params.groups.join(','))
   if (params.talkgroups && params.talkgroups.length > 0) query.set('talkgroups', params.talkgroups.join(','))
+  if (params.sourceId) query.set('sourceId', params.sourceId)
+  if (params.radioSetId) query.set('radioSetId', params.radioSetId)
+  if (params.from !== undefined) query.set('from', String(params.from))
+  if (params.to !== undefined) query.set('to', String(params.to))
+  if (params.hasTranscript !== undefined) query.set('hasTranscript', params.hasTranscript ? 'true' : 'false')
+  if (params.afterId !== undefined) query.set('after_id', String(params.afterId))
   const s = query.toString()
   return s ? `?${s}` : ''
 }
@@ -640,6 +665,16 @@ export const api = {
   conversations: (params?: CallQuery) =>
     request<Conversation[]>(`/api/v1/conversations${buildQuery(params ?? { limit: 100 })}`),
   callGroups: () => request<string[]>('/api/v1/calls/groups'),
+  listCallLogKeys: () => request<CallLogAPIKey[]>('/api/v1/call-log/keys'),
+  createCallLogKey: (payload: { label?: string; sourceIds?: string[]; radioSetIds?: string[] }) =>
+    request<CallLogAPIKey>('/api/v1/call-log/keys', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  revokeCallLogKey: (id: string) =>
+    request<{ status: string }>(`/api/v1/call-log/keys/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
   talkgroupSettings: () => request<TalkgroupSetting[]>('/api/v1/talkgroups/settings'),
   updateTalkgroupSettings: (talkgroup: number, setting: { favorite: boolean; muted: boolean; transcribe: boolean }) =>
     request<TalkgroupSetting>(`/api/v1/talkgroups/${talkgroup}/settings`, {

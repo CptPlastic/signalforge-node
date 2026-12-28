@@ -146,7 +146,7 @@ export function CallRow({
           )}
         </div>
       </td>
-      <td className="py-2 px-3 text-console-muted">
+      <td className="py-2 px-3 text-console-muted min-w-[12rem]">
         <div className="flex items-start gap-2">
           {transcriptState && (
             <span className={`flex-shrink-0 px-1.5 py-0.5 border rounded text-[9px] leading-none tabular-nums mt-0.5 ${transcriptState.className}`}>

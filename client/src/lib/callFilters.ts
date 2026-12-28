@@ -13,6 +13,10 @@ type BuildFilteredCallsArgs = Readonly<{
   showFavoritesOnly: boolean
   sortBy: CallSortBy
   sortOrder: CallSortOrder
+  sourceFilter?: string
+  fromUnix?: number
+  toUnix?: number
+  transcriptFilter?: '' | 'yes' | 'no'
 }>
 
 export function buildFilteredCalls({
@@ -25,6 +29,10 @@ export function buildFilteredCalls({
   showFavoritesOnly,
   sortBy,
   sortOrder,
+  sourceFilter = '',
+  fromUnix,
+  toUnix,
+  transcriptFilter = '',
 }: BuildFilteredCallsArgs): Conversation[] {
   const usingLiveStream = serverResults === null
   let list = [...(serverResults ?? calls)]
@@ -38,6 +46,7 @@ export function buildFilteredCalls({
         call.talkgroupGroup,
         call.systemLabel,
         call.talkgroupTag,
+        call.sourceId,
         call.transcriptText,
       ]
         .join(' ')
@@ -49,6 +58,26 @@ export function buildFilteredCalls({
   if (usingLiveStream && groupFilter) {
     const groupQuery = groupFilter.toLowerCase()
     list = list.filter((call) => call.talkgroupGroup.toLowerCase().includes(groupQuery))
+  }
+
+  if (usingLiveStream && sourceFilter) {
+    list = list.filter((call) => call.sourceId === sourceFilter)
+  }
+
+  if (usingLiveStream && fromUnix) {
+    list = list.filter((call) => call.dateTime >= fromUnix)
+  }
+
+  if (usingLiveStream && toUnix) {
+    list = list.filter((call) => call.dateTime <= toUnix)
+  }
+
+  if (usingLiveStream && transcriptFilter === 'yes') {
+    list = list.filter((call) => Boolean(call.transcriptText?.trim()) || call.parts?.some((part) => Boolean(part.transcriptText?.trim())))
+  }
+
+  if (usingLiveStream && transcriptFilter === 'no') {
+    list = list.filter((call) => !call.transcriptText?.trim() && !(call.parts ?? []).some((part) => Boolean(part.transcriptText?.trim())))
   }
 
   if (hideMuted) {
@@ -72,7 +101,7 @@ export function buildFilteredCalls({
 
 export function formatCallLogCount(serverLoading: boolean, serverResults: Conversation[] | null, filteredCount: number, totalCount: number): string {
   if (serverLoading) return 'searching...'
-  if (serverResults) return `${filteredCount} results`
+  if (serverResults) return filteredCount === 1 ? '1 result' : `${filteredCount} results`
   return `${filteredCount}/${totalCount} calls`
 }
 

@@ -18,6 +18,7 @@ const (
 type authContextKey string
 
 const userContextKey authContextKey = "user"
+const callLogAPIKeyContextKey authContextKey = "callLogAPIKey"
 
 type authUser struct {
 	ID                string `json:"id"`
@@ -54,6 +55,11 @@ func toAuthUser(user database.User) authUser {
 func getAuthUser(ctx context.Context) (authUser, bool) {
 	user, ok := ctx.Value(userContextKey).(authUser)
 	return user, ok
+}
+
+func getCallLogAPIKeyAuth(ctx context.Context) (database.CallLogAPIKey, bool) {
+	key, ok := ctx.Value(callLogAPIKeyContextKey).(database.CallLogAPIKey)
+	return key, ok
 }
 
 func isAdmin(user authUser) bool {
@@ -122,10 +128,41 @@ func (h *handler) withUserContext(next http.Handler) http.Handler {
 		if cookie, err := r.Cookie(sessionCookieName); err == nil {
 			sessionToken = strings.TrimSpace(cookie.Value)
 		}
-		if sessionToken == "" {
-			if header := r.Header.Get("Authorization"); strings.HasPrefix(header, "Bearer ") {
-				sessionToken = strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
+		if sessionToken != "" {
+			user, found, err := h.db.GetUserBySessionToken(sessionToken)
+			if err != nil {
+				h.logger.Error("session lookup failed", "error", err)
+				next.ServeHTTP(w, r)
+				return
 			}
+			if found {
+				ctx := context.WithValue(r.Context(), userContextKey, toAuthUser(user))
+				next.ServeHTTP(w, r.WithContext(ctx))
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		if apiKey := callLogAPIKeyFromRequest(r); apiKey != "" {
+			key, user, found, err := h.db.AuthenticateCallLogAPIKey(apiKey)
+			if err != nil {
+				h.logger.Error("call log api key lookup failed", "error", err)
+				next.ServeHTTP(w, r)
+				return
+			}
+			if found {
+				ctx := context.WithValue(r.Context(), userContextKey, toAuthUser(user))
+				ctx = context.WithValue(ctx, callLogAPIKeyContextKey, key)
+				next.ServeHTTP(w, r.WithContext(ctx))
+				return
+			}
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		if header := r.Header.Get("Authorization"); strings.HasPrefix(header, "Bearer ") {
+			sessionToken = strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
 		}
 		if sessionToken == "" {
 			next.ServeHTTP(w, r)
@@ -146,6 +183,72 @@ func (h *handler) withUserContext(next http.Handler) http.Handler {
 		ctx := context.WithValue(r.Context(), userContextKey, toAuthUser(user))
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func callLogAPIKeyFromRequest(r *http.Request) string {
+	if headerKey := strings.TrimSpace(r.Header.Get("X-API-Key")); database.IsCallLogAPIKey(headerKey) {
+		return headerKey
+	}
+	header := r.Header.Get("Authorization")
+	if strings.HasPrefix(header, "Bearer ") {
+		token := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
+		if database.IsCallLogAPIKey(token) {
+			return token
+		}
+	}
+	return ""
+}
+
+func callLogAPIKeyAllowed(r *http.Request) bool {
+	path := r.URL.Path
+	if !strings.HasPrefix(path, "/api/v1/") {
+		return true
+	}
+	switch path {
+	case "/api/v1/health", "/api/v1/version", "/api/v1/update-check":
+		return true
+	}
+	if r.Method != http.MethodGet {
+		return false
+	}
+	switch {
+	case path == "/api/v1/call-log":
+		return true
+	case strings.HasPrefix(path, "/api/v1/call-log/") && path != "/api/v1/call-log/keys" && !strings.HasPrefix(path, "/api/v1/call-log/keys/"):
+		return true
+	case path == "/api/v1/calls":
+		return true
+	case path == "/api/v1/conversations":
+		return true
+	case path == "/api/v1/calls/groups":
+		return true
+	case strings.HasPrefix(path, "/api/v1/calls/") && strings.HasSuffix(path, "/audio"):
+		return true
+	default:
+		return false
+	}
+}
+
+func (h *handler) restrictCallLogAPIKey(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, ok := getCallLogAPIKeyAuth(r.Context()); ok && !callLogAPIKeyAllowed(r) {
+			http.Error(w, "api key is read-only for call log access", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (h *handler) requireSessionAuthenticated(w http.ResponseWriter, r *http.Request) (authUser, bool) {
+	user, ok := h.requireAuthenticated(w, r)
+	if !ok {
+		return authUser{}, false
+	}
+	if _, apiKey := getCallLogAPIKeyAuth(r.Context()); apiKey {
+		http.Error(w, "session required", http.StatusForbidden)
+		return authUser{}, false
+	}
+	return user, true
 }
 
 func (h *handler) handleAuthCapabilities(w http.ResponseWriter, _ *http.Request) {
@@ -488,7 +591,11 @@ func sessionTokenFromRequest(r *http.Request) string {
 		}
 	}
 	if header := r.Header.Get("Authorization"); strings.HasPrefix(header, "Bearer ") {
-		return strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
+		token := strings.TrimSpace(strings.TrimPrefix(header, "Bearer "))
+		if database.IsCallLogAPIKey(token) {
+			return ""
+		}
+		return token
 	}
 	return ""
 }

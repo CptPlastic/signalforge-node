@@ -223,6 +223,7 @@ func (d *DB) ListCalls(params ListCallsParams) ([]Call, error) {
 	appendTalkgroupsFilter(params.Talkgroups, &filters, &args, &argPos)
 	appendGroupsFilter(params.Groups, &filters, &args, &argPos)
 	appendGroupFilter(params.Group, &filters, &args, &argPos)
+	appendCallLogFilters(params, &filters, &args, &argPos)
 	if len(filters) > 0 {
 		baseQuery += " WHERE " + strings.Join(filters, " AND ")
 	}
@@ -454,26 +455,23 @@ func normalizeListCallsSort(params ListCallsParams) string {
 		"duration":  "c.duration",
 		"frequency": "c.frequency",
 		"talkgroup": "c.talkgroup",
+		"id":        "c.id",
 	}[sortKey]
 	if sortBy == "" {
 		sortBy = "c.datetime"
 	}
 
+	direction := "DESC"
 	if strings.ToUpper(params.Order) == "ASC" {
-		switch sortKey {
-		case "duration", "frequency", "talkgroup":
-			return sortBy + " ASC"
-		default:
-			return "c.datetime ASC"
-		}
+		direction = "ASC"
+	} else if sortKey == "id" && strings.TrimSpace(params.Order) == "" {
+		direction = "ASC"
 	}
 
-	switch sortKey {
-	case "duration", "frequency", "talkgroup":
-		return sortBy + " DESC"
-	default:
-		return "c.datetime DESC"
+	if sortKey == "id" {
+		return "c.id " + direction
 	}
+	return sortBy + " " + direction + ", c.id " + direction
 }
 
 func appendSearchFilter(search string, filters *[]string, args *[]any, argPos *int) {
@@ -490,6 +488,8 @@ func appendSearchFilter(search string, filters *[]string, args *[]any, argPos *i
 	   OR LOWER(c.talkgroup_label) LIKE LOWER(`+p2+`)
 	   OR LOWER(c.talkgroup_group) LIKE LOWER(`+p3+`)
 	   OR CAST(c.talkgroup AS TEXT) LIKE `+p4+`
+	   OR LOWER(c.talkgroup_tag) LIKE LOWER(`+p1+`)
+	   OR LOWER(COALESCE(c.source_id, '')) LIKE LOWER(`+p2+`)
 	   OR LOWER(COALESCE(ct.transcript, '')) LIKE LOWER(`+p1+`))`)
 	pattern := "%" + value + "%"
 	*args = append(*args, pattern, pattern, pattern, pattern)
@@ -530,6 +530,82 @@ func appendGroupFilter(group string, filters *[]string, args *[]any, argPos *int
 	*filters = append(*filters, fmt.Sprintf("LOWER(c.talkgroup_group) LIKE LOWER($%d)", *argPos))
 	*args = append(*args, "%"+value+"%")
 	(*argPos)++
+}
+
+func appendCallLogFilters(params ListCallsParams, filters *[]string, args *[]any, argPos *int) {
+	if params.AfterID > 0 {
+		*filters = append(*filters, fmt.Sprintf("c.id > $%d", *argPos))
+		*args = append(*args, params.AfterID)
+		(*argPos)++
+	}
+	if params.From > 0 {
+		*filters = append(*filters, fmt.Sprintf("c.datetime >= $%d", *argPos))
+		*args = append(*args, params.From)
+		(*argPos)++
+	}
+	if params.To > 0 {
+		*filters = append(*filters, fmt.Sprintf("c.datetime <= $%d", *argPos))
+		*args = append(*args, params.To)
+		(*argPos)++
+	}
+	appendSourceIDsFilter(params.SourceIDs, filters, args, argPos)
+	if systemLabel := strings.TrimSpace(params.SystemLabel); systemLabel != "" {
+		*filters = append(*filters, fmt.Sprintf("LOWER(c.system_label) LIKE LOWER($%d)", *argPos))
+		*args = append(*args, "%"+systemLabel+"%")
+		(*argPos)++
+	}
+	if params.Frequency > 0 {
+		*filters = append(*filters, fmt.Sprintf("c.frequency = $%d", *argPos))
+		*args = append(*args, params.Frequency)
+		(*argPos)++
+	}
+	if params.MinFrequency > 0 {
+		*filters = append(*filters, fmt.Sprintf("c.frequency >= $%d", *argPos))
+		*args = append(*args, params.MinFrequency)
+		(*argPos)++
+	}
+	if params.MaxFrequency > 0 {
+		*filters = append(*filters, fmt.Sprintf("c.frequency <= $%d", *argPos))
+		*args = append(*args, params.MaxFrequency)
+		(*argPos)++
+	}
+	if params.MinDuration > 0 {
+		*filters = append(*filters, fmt.Sprintf("c.duration >= $%d", *argPos))
+		*args = append(*args, params.MinDuration)
+		(*argPos)++
+	}
+	if params.MaxDuration > 0 {
+		*filters = append(*filters, fmt.Sprintf("c.duration <= $%d", *argPos))
+		*args = append(*args, params.MaxDuration)
+		(*argPos)++
+	}
+	if params.HasTranscript != nil {
+		if *params.HasTranscript {
+			*filters = append(*filters, "BTRIM(COALESCE(ct.transcript, '')) <> ''")
+		} else {
+			*filters = append(*filters, "BTRIM(COALESCE(ct.transcript, '')) = ''")
+		}
+	}
+}
+
+func appendSourceIDsFilter(sourceIDs []string, filters *[]string, args *[]any, argPos *int) {
+	if len(sourceIDs) == 0 {
+		return
+	}
+	placeholders := make([]string, 0, len(sourceIDs))
+	for _, sourceID := range sourceIDs {
+		sourceID = strings.TrimSpace(sourceID)
+		if sourceID == "" {
+			continue
+		}
+		placeholders = append(placeholders, fmt.Sprintf("$%d", *argPos))
+		*args = append(*args, sourceID)
+		(*argPos)++
+	}
+	if len(placeholders) == 0 {
+		return
+	}
+	*filters = append(*filters, "c.source_id IN ("+strings.Join(placeholders, ",")+")")
 }
 
 // GetCallByID returns call metadata without the audio blob.

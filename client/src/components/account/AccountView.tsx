@@ -9,6 +9,7 @@ import {
 } from '../../lib/userDrafts'
 import type { AppView } from '../../types/app'
 import { ActiveView } from '../ActiveView'
+import { CallLogKeysPanel } from './CallLogKeysPanel'
 import { CallStoragePanel } from './CallStoragePanel'
 
 type AccountViewProps = Readonly<{
@@ -637,6 +638,8 @@ export function AccountView({
 
         {authUser && authMessage && <div className="text-[11px] text-console-accent">{authMessage}</div>}
         {authUser && authError && <div className="text-[11px] text-console-error">{authError}</div>}
+
+        {authUser && authUser.role !== 'guest' && <CallLogKeysPanel />}
 
         {showAdminPanels && <AdminOperatorPanel onOpenHub={onOpenHub} />}
 

@@ -154,7 +154,11 @@ func (h *handler) handleListCalls(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	calls, err := h.db.ListCalls(listCallsParamsFromRequest(r))
+	params, radioSets, ok := h.callQueryParamsForUser(w, r, user)
+	if !ok {
+		return
+	}
+	calls, err := h.db.ListCalls(params)
 	if err != nil {
 		h.logger.Error("list calls failed", "error", err)
 		http.Error(w, "query calls", http.StatusInternalServerError)
@@ -172,7 +176,12 @@ func (h *handler) handleListCalls(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "query source shares", http.StatusInternalServerError)
 		return
 	}
-	redactCallsForUser(h, user, calls, sourceByID, sharedSourceIDs)
+	if _, apiKeyAuth := getCallLogAPIKeyAuth(r.Context()); apiKeyAuth {
+		calls = filterCallsForAPIKey(h, user, calls, sourceByID, sharedSourceIDs, radioSets, params.SourceIDs)
+	} else {
+		redactCallsForUser(h, user, calls, sourceByID, sharedSourceIDs)
+		calls = filterCallsByRadioSets(calls, radioSets)
+	}
 	if !h.transcriptionEnabled() {
 		clearTranscriptStatus(calls)
 	}
@@ -188,7 +197,10 @@ func (h *handler) handleListConversations(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	params := listCallsParamsFromRequest(r)
+	params, radioSets, ok := h.callQueryParamsForUser(w, r, user)
+	if !ok {
+		return
+	}
 	pageLimit, offset := params.Limit, params.Offset
 	params.Limit, params.Offset = 1000, 0
 	calls, err := h.db.ListCalls(params)
@@ -212,7 +224,7 @@ func (h *handler) handleListConversations(w http.ResponseWriter, r *http.Request
 
 	visible := make([]database.Call, 0, len(calls))
 	for _, call := range calls {
-		if h.canReadCall(user, call, sourceByID, sharedSourceIDs) {
+		if h.callVisibleToUser(user, call, sourceByID, sharedSourceIDs, radioSets, params.SourceIDs) {
 			if !h.transcriptionEnabled() {
 				sanitizeCallTranscriptionFields(&call)
 			}
@@ -284,16 +296,63 @@ func sortConversations(conversations []database.Conversation, sortBy, order stri
 }
 
 func listCallsParamsFromRequest(r *http.Request) database.ListCallsParams {
-	return database.ListCallsParams{
-		Limit:      boundedQueryInt(r, "limit", 100, 1, 1000),
-		Offset:     boundedQueryInt(r, "offset", 0, 0, 1_000_000),
-		SortBy:     r.URL.Query().Get("sort"),
-		Order:      r.URL.Query().Get("order"),
-		Search:     r.URL.Query().Get("q"),
-		Group:      r.URL.Query().Get("group"),
-		Groups:     parseGroupsQuery(r.URL.Query().Get("groups")),
-		Talkgroups: parseTalkgroupsQuery(r.URL.Query().Get("talkgroups")),
+	sourceIDs := parseCSVQuery(r.URL.Query().Get("sourceId"))
+	if extra := parseCSVQuery(r.URL.Query().Get("sourceIds")); len(extra) > 0 {
+		sourceIDs = append(sourceIDs, extra...)
 	}
+	return database.ListCallsParams{
+		Limit:         boundedQueryInt(r, "limit", 100, 1, 1000),
+		Offset:        boundedQueryInt(r, "offset", 0, 0, 1_000_000),
+		SortBy:        r.URL.Query().Get("sort"),
+		Order:         r.URL.Query().Get("order"),
+		Search:        r.URL.Query().Get("q"),
+		Group:         r.URL.Query().Get("group"),
+		Groups:        parseGroupsQuery(r.URL.Query().Get("groups")),
+		Talkgroups:    parseTalkgroupsQuery(r.URL.Query().Get("talkgroups")),
+		AfterID:       parseInt64Query(r, "after_id", parseInt64Query(r, "afterId", 0)),
+		From:          parseTimeQuery(r, "from"),
+		To:            parseTimeQuery(r, "to"),
+		SourceIDs:     uniqueTrimmed(sourceIDs),
+		SystemLabel:   firstNonEmpty(r.URL.Query().Get("system"), r.URL.Query().Get("systemLabel")),
+		Frequency:     boundedQueryInt(r, "frequency", 0, 0, 10_000_000_000),
+		MinFrequency:  boundedQueryInt(r, "minFrequency", 0, 0, 10_000_000_000),
+		MaxFrequency:  boundedQueryInt(r, "maxFrequency", 0, 0, 10_000_000_000),
+		MinDuration:   parseFloatQuery(r, "minDuration"),
+		MaxDuration:   parseFloatQuery(r, "maxDuration"),
+		HasTranscript: parseBoolQuery(r, "hasTranscript"),
+	}
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+func filterCallsForAPIKey(h *handler, user authUser, calls []database.Call, sourceByID map[string]database.IngestionSource, sharedSourceIDs map[string]bool, radioSets []database.RadioSet, sourceIDs []string) []database.Call {
+	visible := make([]database.Call, 0, len(calls))
+	for _, call := range calls {
+		if h.callVisibleToUser(user, call, sourceByID, sharedSourceIDs, radioSets, sourceIDs) {
+			visible = append(visible, call)
+		}
+	}
+	return visible
+}
+
+func filterCallsByRadioSets(calls []database.Call, radioSets []database.RadioSet) []database.Call {
+	if len(radioSets) == 0 {
+		return calls
+	}
+	visible := make([]database.Call, 0, len(calls))
+	for _, call := range calls {
+		if call.Redacted || callMatchesAnyRadioSet(call, radioSets) {
+			visible = append(visible, call)
+		}
+	}
+	return visible
 }
 
 func boundedQueryInt(r *http.Request, key string, fallback, minValue, maxValue int) int {
@@ -452,7 +511,17 @@ func (h *handler) handleCallAudio(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "query source shares", http.StatusInternalServerError)
 		return
 	}
-	if !h.canReadCall(user, database.Call{UserID: ownerUserID, SourceID: sourceID}, sourceByID, sharedSourceIDs) {
+	call := database.Call{ID: id, UserID: ownerUserID, SourceID: sourceID}
+	if full, getErr := h.db.GetCallByID(id); getErr == nil {
+		call = full
+	}
+	radioSets, radioErr := h.scopedRadioSetsForRequest(user, r)
+	if radioErr != nil {
+		h.logger.Error("load radio sets for call audio failed", "error", radioErr)
+		http.Error(w, "query radio sets", http.StatusInternalServerError)
+		return
+	}
+	if !h.callVisibleToCaller(r, user, call, sourceByID, sharedSourceIDs, radioSets) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}

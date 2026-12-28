@@ -104,6 +104,13 @@ function copyToClipboard(text: string) {
   navigator.clipboard.writeText(text).catch(console.error)
 }
 
+function localDateTimeToUnix(value: string): number | undefined {
+  if (!value) return undefined
+  const ms = Date.parse(value)
+  if (!Number.isFinite(ms)) return undefined
+  return Math.floor(ms / 1000)
+}
+
 // verifyAuthEntry picks the right verification call: a short numeric value is
 // the in-app 6-digit code; anything else is a full magic-link token pasted
 // from the email.
@@ -308,6 +315,10 @@ function App() {
   const [playingId, setPlayingId] = useState<number | null>(null)
   const [search, setSearch] = useState('')
   const [groupFilter, setGroupFilter] = useState('')
+  const [sourceFilter, setSourceFilter] = useState('')
+  const [fromFilter, setFromFilter] = useState('')
+  const [toFilter, setToFilter] = useState('')
+  const [transcriptFilter, setTranscriptFilter] = useState<'' | 'yes' | 'no'>('')
   const [sortBy, setSortBy] = useState<'datetime' | 'duration' | 'frequency' | 'talkgroup'>('datetime')
   const [sortOrder, setSortOrder] = useState<'asc' | 'desc'>('desc')
   const [showFavoritesOnly, setShowFavoritesOnly] = useState(() => localStorage.getItem('p7_fav') === '1')
@@ -1431,6 +1442,9 @@ function App() {
 
   const [allGroups, setAllGroups] = useState<string[]>([])
 
+  const fromUnix = localDateTimeToUnix(fromFilter)
+  const toUnix = localDateTimeToUnix(toFilter)
+  const callFiltersActive = Boolean(search.trim() || groupFilter || sourceFilter || fromFilter || toFilter || transcriptFilter || selectedSetID || showFavoritesOnly)
   const filteredCalls = useMemo(() => buildFilteredCalls({
     calls: conversations,
     groupFilter,
@@ -1441,7 +1455,11 @@ function App() {
     showFavoritesOnly,
     sortBy,
     sortOrder,
-  }), [conversations, serverResults, hideMuted, search, groupFilter, settingsMap, showFavoritesOnly, sortBy, sortOrder])
+    sourceFilter,
+    fromUnix,
+    toUnix,
+    transcriptFilter,
+  }), [conversations, serverResults, hideMuted, search, groupFilter, settingsMap, showFavoritesOnly, sortBy, sortOrder, sourceFilter, fromUnix, toUnix, transcriptFilter])
   const callLogCountLabel = formatCallLogCount(serverLoading, serverResults, filteredCalls.length, conversations.length)
   const transcriptStatusSummary = useMemo(
     () => (transcriptionEnabled ? summarizeTranscriptStatus(filteredCalls) : { total: 0, done: 0, pending: 0, processing: 0, skipped: 0, failed: 0 }),
@@ -1451,7 +1469,7 @@ function App() {
 
   useEffect(() => {
     setCallPage(0)
-  }, [search, groupFilter, sortBy, sortOrder, showFavoritesOnly, hideMuted, selectedSetID, callPageSize])
+  }, [search, groupFilter, sourceFilter, fromFilter, toFilter, transcriptFilter, sortBy, sortOrder, showFavoritesOnly, hideMuted, selectedSetID, callPageSize])
 
   // Server-side query — fires 300 ms after the user stops typing or toggles favorites.
   // Queries the full DB instead of the capped in-memory stream.
@@ -1472,7 +1490,9 @@ function App() {
       : []
     const setGroups = selectedSet?.selectionMode === 'groups' ? (selectedSet.talkgroupGroups ?? []) : []
 
-    if (!q && !groupFilter && favTalkgroups.length === 0 && setTalkgroups.length === 0 && setGroups.length === 0) {
+    const fromUnixValue = localDateTimeToUnix(fromFilter)
+    const toUnixValue = localDateTimeToUnix(toFilter)
+    if (!q && !groupFilter && !sourceFilter && !fromUnixValue && !toUnixValue && !transcriptFilter && favTalkgroups.length === 0 && setTalkgroups.length === 0 && setGroups.length === 0) {
       setServerResults(null)
       setServerLoading(false)
       return
@@ -1481,9 +1501,28 @@ function App() {
     const delay = q ? 300 : 0
     setServerLoading(true)
     const timer = setTimeout(() => {
-      const params: { limit: number; sort: 'datetime'; order: 'desc'; q?: string; group?: string; groups?: string[]; talkgroups?: number[] } = { limit: 1000, sort: 'datetime', order: 'desc' }
+      const params: {
+        limit: number
+        sort: 'datetime'
+        order: 'desc'
+        q?: string
+        group?: string
+        groups?: string[]
+        talkgroups?: number[]
+        sourceId?: string
+        radioSetId?: string
+        from?: number
+        to?: number
+        hasTranscript?: boolean
+      } = { limit: 1000, sort: 'datetime', order: 'desc' }
       if (q) params.q = q
       if (groupFilter) params.group = groupFilter
+      if (sourceFilter) params.sourceId = sourceFilter
+      if (selectedSetID) params.radioSetId = selectedSetID
+      if (fromUnixValue) params.from = fromUnixValue
+      if (toUnixValue) params.to = toUnixValue
+      if (transcriptFilter === 'yes') params.hasTranscript = true
+      if (transcriptFilter === 'no') params.hasTranscript = false
       if (setGroups.length > 0) {
         params.groups = setGroups
       } else if (setTalkgroups.length > 0) {
@@ -1497,7 +1536,7 @@ function App() {
         .finally(() => setServerLoading(false))
     }, delay)
     return () => clearTimeout(timer)
-  }, [search, groupFilter, showFavoritesOnly, settingsMap, selectedSetID, radioSets])
+  }, [search, groupFilter, sourceFilter, fromFilter, toFilter, transcriptFilter, showFavoritesOnly, settingsMap, selectedSetID, radioSets])
 
   const pagedCalls = useMemo(
     () => filteredCalls.slice(callPage * callPageSize, (callPage + 1) * callPageSize),
@@ -1871,19 +1910,19 @@ function App() {
         showIncidentsTab={!!authUser && authUser.role !== 'guest'}
       />
 
-    {sessionWarning && (
-    <div className="console-panel border border-console-error text-console-error text-xs px-3 py-2">
-      <div className="flex items-center justify-between gap-3">
-      <span>{sessionWarning}</span>
-      <button
-        onClick={handleRefreshSession}
-        className="px-2 py-1 border border-console-error rounded text-[10px] hover:bg-console-error/10"
-      >
-        RE-AUTH
-      </button>
-      </div>
-    </div>
-    )}
+      {sessionWarning && (
+        <div className="console-panel border border-console-error text-console-error text-xs px-3 py-2">
+          <div className="flex items-center justify-between gap-3">
+            <span>{sessionWarning}</span>
+            <button
+              onClick={handleRefreshSession}
+              className="px-2 py-1 border border-console-error rounded text-[10px] hover:bg-console-error/10"
+            >
+              RE-AUTH
+            </button>
+          </div>
+        </div>
+      )}
 
     {!authUser && (
     <div className="console-panel border border-console-border text-console-accent text-xs px-4 py-6 sm:px-6 sm:py-8">
@@ -1984,88 +2023,150 @@ function App() {
               </div>
             </div>
 
-            <div className="mb-3 grid gap-2 md:grid-cols-[2fr_1fr_1fr_1fr_1fr_1fr_auto_auto_auto]">
+            <div className="mb-3 flex flex-col gap-2">
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search talkgroup, system, tag..."
-                className="bg-console-bg border border-console-border rounded px-2 py-1 text-xs outline-none focus:border-console-accent"
+                placeholder="Search talkgroup, transcript, system, tag..."
+                className="bg-console-bg border border-console-border rounded px-2 py-1.5 text-xs outline-none focus:border-console-accent"
               />
-              <select
-                value={groupFilter}
-                onChange={(e) => setGroupFilter(e.target.value)}
-                className="bg-console-bg border border-console-border rounded px-2 py-1 text-xs"
-              >
-                <option value="">Group: All</option>
-                {allGroups.map((g) => (
-                  <option key={g} value={g}>{g}</option>
-                ))}
-              </select>
-              <select
-                value={selectedSetID}
-                onChange={(e) => setSelectedSetID(e.target.value)}
-                className="bg-console-bg border border-console-border rounded px-2 py-1 text-xs"
-              >
-                <option value="">Set: All</option>
-                {radioSets.map((rs) => (
-                  <option key={rs.id} value={rs.id}>{rs.name}</option>
-                ))}
-              </select>
-              <select
-                value={sortBy}
-                onChange={(e) => setSortBy(e.target.value as 'datetime' | 'duration' | 'frequency' | 'talkgroup')}
-                className="bg-console-bg border border-console-border rounded px-2 py-1 text-xs"
-              >
-                <option value="datetime">Sort: Time</option>
-                <option value="talkgroup">Sort: Talkgroup</option>
-                <option value="frequency">Sort: Frequency</option>
-                <option value="duration">Sort: Duration</option>
-              </select>
-              <select
-                value={sortOrder}
-                onChange={(e) => setSortOrder(e.target.value as 'asc' | 'desc')}
-                className="bg-console-bg border border-console-border rounded px-2 py-1 text-xs"
-              >
-                <option value="desc">Order: Desc</option>
-                <option value="asc">Order: Asc</option>
-              </select>
-              <select
-                value={callPageSize}
-                onChange={(e) => {
-                  const nextSize = Number(e.target.value)
-                  setCallPageSize(nextSize)
-                  localStorage.setItem(CALL_PAGE_SIZE_STORAGE_KEY, String(nextSize))
-                }}
-                className="bg-console-bg border border-console-border rounded px-2 py-1 text-xs"
-                title="Calls shown per page"
-              >
-                {CALL_PAGE_SIZE_OPTIONS.map((size) => (
-                  <option key={size} value={size}>Show: {size}</option>
-                ))}
-              </select>
-
-              <label className="text-xs flex items-center gap-2 cursor-pointer min-w-0">
-                <input
-                  type="checkbox"
-                  checked={showFavoritesOnly}
+              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                <select
+                  value={groupFilter}
+                  onChange={(e) => setGroupFilter(e.target.value)}
+                  className="bg-console-bg border border-console-border rounded px-2 py-1 text-xs"
+                >
+                  <option value="">Group: All</option>
+                  {allGroups.map((g) => (
+                    <option key={g} value={g}>{g}</option>
+                  ))}
+                </select>
+                <select
+                  value={selectedSetID}
+                  onChange={(e) => setSelectedSetID(e.target.value)}
+                  className="bg-console-bg border border-console-border rounded px-2 py-1 text-xs"
+                >
+                  <option value="">Set: All</option>
+                  {radioSets.map((rs) => (
+                    <option key={rs.id} value={rs.id}>{rs.name}</option>
+                  ))}
+                </select>
+                <select
+                  value={sourceFilter}
+                  onChange={(e) => setSourceFilter(e.target.value)}
+                  className="bg-console-bg border border-console-border rounded px-2 py-1 text-xs"
+                >
+                  <option value="">Source: All</option>
+                  {Object.values(sourcesMap).map((source) => (
+                    <option key={source.id} value={source.id}>{source.label || source.id}</option>
+                  ))}
+                </select>
+                <select
+                  value={transcriptFilter}
+                  onChange={(e) => setTranscriptFilter(e.target.value as '' | 'yes' | 'no')}
+                  className="bg-console-bg border border-console-border rounded px-2 py-1 text-xs"
+                >
+                  <option value="">Transcript: All</option>
+                  <option value="yes">Transcript: Present</option>
+                  <option value="no">Transcript: Missing</option>
+                </select>
+              </div>
+              <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5">
+                <label className="flex flex-col gap-1 text-[10px] text-console-muted">
+                  From
+                  <input
+                    type="datetime-local"
+                    value={fromFilter}
+                    onChange={(e) => setFromFilter(e.target.value)}
+                    className="bg-console-bg border border-console-border rounded px-2 py-1 text-xs text-console-text"
+                  />
+                </label>
+                <label className="flex flex-col gap-1 text-[10px] text-console-muted">
+                  To
+                  <input
+                    type="datetime-local"
+                    value={toFilter}
+                    onChange={(e) => setToFilter(e.target.value)}
+                    className="bg-console-bg border border-console-border rounded px-2 py-1 text-xs text-console-text"
+                  />
+                </label>
+                <select
+                  value={sortBy}
+                  onChange={(e) => setSortBy(e.target.value as 'datetime' | 'duration' | 'frequency' | 'talkgroup')}
+                  className="bg-console-bg border border-console-border rounded px-2 py-1 text-xs self-end"
+                >
+                  <option value="datetime">Sort: Time</option>
+                  <option value="talkgroup">Sort: Talkgroup</option>
+                  <option value="frequency">Sort: Frequency</option>
+                  <option value="duration">Sort: Duration</option>
+                </select>
+                <select
+                  value={sortOrder}
+                  onChange={(e) => setSortOrder(e.target.value as 'asc' | 'desc')}
+                  className="bg-console-bg border border-console-border rounded px-2 py-1 text-xs self-end"
+                >
+                  <option value="desc">Order: Desc</option>
+                  <option value="asc">Order: Asc</option>
+                </select>
+                <select
+                  value={callPageSize}
                   onChange={(e) => {
-                    setShowFavoritesOnly(e.target.checked)
-                    localStorage.setItem('p7_fav', e.target.checked ? '1' : '0')
+                    const nextSize = Number(e.target.value)
+                    setCallPageSize(nextSize)
+                    localStorage.setItem(CALL_PAGE_SIZE_STORAGE_KEY, String(nextSize))
                   }}
-                />
-                <span>Favorites only</span>
-              </label>
-              <label className="text-xs flex items-center gap-2 cursor-pointer min-w-0">
-                <input type="checkbox" checked={hideMuted} onChange={(e) => setHideMuted(e.target.checked)} />
-                <span>Hide muted</span>
-              </label>
-              <button
-                onClick={exportCSV}
-                title="Export current filtered calls as CSV"
-                className="px-2 py-1 border border-console-border rounded text-[10px] uppercase tracking-widest text-console-muted hover:border-console-accent hover:text-console-accent"
-              >
-                CSV
-              </button>
+                  className="bg-console-bg border border-console-border rounded px-2 py-1 text-xs self-end"
+                  title="Calls shown per page"
+                >
+                  {CALL_PAGE_SIZE_OPTIONS.map((size) => (
+                    <option key={size} value={size}>Show: {size}</option>
+                  ))}
+                </select>
+              </div>
+              <div className="flex items-center gap-3 flex-wrap">
+                <label className="text-xs flex items-center gap-2 cursor-pointer min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={showFavoritesOnly}
+                    onChange={(e) => {
+                      setShowFavoritesOnly(e.target.checked)
+                      localStorage.setItem('p7_fav', e.target.checked ? '1' : '0')
+                    }}
+                  />
+                  <span>Favorites only</span>
+                </label>
+                <label className="text-xs flex items-center gap-2 cursor-pointer min-w-0">
+                  <input type="checkbox" checked={hideMuted} onChange={(e) => setHideMuted(e.target.checked)} />
+                  <span>Hide muted</span>
+                </label>
+                <button
+                  onClick={() => {
+                    setSearch('')
+                    setGroupFilter('')
+                    setSourceFilter('')
+                    setFromFilter('')
+                    setToFilter('')
+                    setTranscriptFilter('')
+                    setSelectedSetID('')
+                    setShowFavoritesOnly(false)
+                    localStorage.setItem('p7_fav', '0')
+                  }}
+                  className={`px-2 py-1 border rounded text-[10px] uppercase tracking-widest ${
+                    callFiltersActive
+                      ? 'border-console-accent text-console-accent hover:bg-console-accent/10'
+                      : 'border-console-border text-console-muted hover:border-console-accent hover:text-console-accent'
+                  }`}
+                >
+                  Clear filters
+                </button>
+                <button
+                  onClick={exportCSV}
+                  title="Export current filtered calls as CSV"
+                  className="px-2 py-1 border border-console-border rounded text-[10px] uppercase tracking-widest text-console-muted hover:border-console-accent hover:text-console-accent"
+                >
+                  CSV
+                </button>
+              </div>
             </div>
 
             {savedCallIds.size > 0 && (
@@ -2120,7 +2221,7 @@ function App() {
                       <th className="py-1.5 px-3 text-left font-normal">System</th>
                       <th className="py-1.5 px-3 text-left font-normal">Frequency</th>
                       <th className="py-1.5 px-3 text-left font-normal">Dur</th>
-                      <th className="py-1.5 px-3 text-left font-normal">Transcript</th>
+                      <th className="py-1.5 px-3 text-left font-normal min-w-[12rem]">Transcript</th>
                       <th className="py-1.5 px-3 text-left font-normal">Audio</th>
                     </tr>
                   </thead>

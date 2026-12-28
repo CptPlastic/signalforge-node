@@ -16,13 +16,55 @@ API routes are under `/api/v1` unless noted. Public player and recorder ingest r
 
 ## Authentication
 
-Console API authentication uses the same magic-link session cookie as the web UI.
+Console API authentication uses the same magic-link session cookie as the web UI. Native clients may also send the session token as `Authorization: Bearer <sessionToken>`.
 
 - Public: health, version, update check, recorder ingest, public player routes.
 - Authenticated user: call browsing, radio sets, talkgroup preferences, source visibility.
 - Admin: users, audit logs, source management, hub identity, federation peers, directory refresh.
 
-Source upload uses a source API key submitted as multipart form field `key` to `POST /api/call-upload`.
+Source upload uses a source API key submitted as multipart form field `key` to `POST /api/call-upload`. Those upload keys are unchanged.
+
+External alert watchers and Grok Voice workflows should use a **Call Log API key**. Send it as either:
+
+```text
+Authorization: Bearer sf_log_...
+X-API-Key: sf_log_...
+```
+
+Call Log keys are read-only. They can list/search calls, poll new traffic, and fetch audio. They cannot manage users, sources, radio sets, or other console write APIs. Session cookies and mobile Bearer session tokens continue to work exactly as before.
+
+## Call Log API Keys
+
+Authenticated session required. Guests cannot create keys.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/v1/call-log/keys` | List the signed-in user's Call Log keys. Secrets are never returned. |
+| `POST` | `/api/v1/call-log/keys` | Create a key. The plaintext `apiKey` is returned once. |
+| `DELETE` | `/api/v1/call-log/keys/{id}` | Revoke a key. |
+
+Create body:
+
+```json
+{
+  "label": "Grok Voice alerts",
+  "sourceIds": ["sdr-okc"],
+  "radioSetIds": ["rs_abc123"]
+}
+```
+
+`sourceIds` and `radioSetIds` are optional. Empty means every call the owning user can already hear. A scoped key can only read the listed sources and/or radio sets, and still cannot exceed that user's normal permissions.
+
+Keys are stored as SHA-256 hashes. The console shows only a prefix such as `sf_log_a1b2c3d4`.
+
+Example:
+
+```bash
+curl -X POST https://p7hub.projectseven.us/api/v1/call-log/keys \
+  -H 'Content-Type: application/json' \
+  -H "Cookie: p7_session=$SESSION" \
+  -d '{"label":"Grok Voice alerts"}'
+```
 
 ## Public System Endpoints
 
@@ -91,34 +133,104 @@ Imported remote calls are readable locally but are not exported again.
 
 ## Calls
 
-Authenticated session required.
+Authenticated session **or** Call Log API key required.
 
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `GET` | `/api/v1/calls` | List calls with pagination, search, talkgroup, group, source, and radio-set filters. |
 | `GET` | `/api/v1/conversations` | Opt-in grouped call-log view. Adjacent same-system/talkgroup calls include chronological `parts` for continuous playback. |
-| `GET` | `/api/v1/calls/{id}/audio` | Download/play call audio if readable by the current user. |
+| `GET` | `/api/v1/calls/{id}/audio` | Download/play call audio if readable by the current user or Call Log key. |
+| `GET` | `/api/v1/call-log` | Alert-friendly call log with incremental ingest, search, and audio URLs. |
+| `GET` | `/api/v1/call-log/{id}` | One call-log record, including `audioUrl`. |
 | `GET` | `/api/v1/calls/groups` | List distinct talkgroup groups. |
 | `GET` | `/api/v1/talkgroups/distinct` | List distinct talkgroups for radio-set editing. |
 | `GET` | `/api/v1/talkgroups/settings` | List talkgroup preferences. |
 | `PUT` | `/api/v1/talkgroups/{talkgroup}/settings` | Save favorite/muted settings. |
 | `DELETE` | `/api/v1/talkgroups/{talkgroup}` | Delete local talkgroup settings. |
 
-Common `/api/v1/calls` query parameters:
+Common `/api/v1/calls`, `/api/v1/conversations`, and `/api/v1/call-log` query parameters:
 
 | Parameter | Meaning |
 | --- | --- |
 | `limit` | Page size. |
 | `offset` | Page offset. |
-| `q` | Search text. |
+| `q` | Search text across talkgroup ID/label/group/tag, system, source, and transcript. |
 | `talkgroups` | Comma-separated talkgroup IDs. |
 | `group` | Talkgroup group substring. |
+| `groups` | Comma-separated exact talkgroup groups. |
 | `radioSetId` | Filter by saved radio set. |
 | `sourceId` | Filter by source. |
-| `sort` | Field such as `datetime`, `duration`, `talkgroup`, or `frequency`. |
+| `from` / `to` | Inclusive time range as Unix seconds, `YYYY-MM-DD`, or RFC3339. |
+| `hasTranscript` | `true` or `false`. |
+| `system` / `systemLabel` | System label substring. |
+| `frequency` | Exact frequency in Hz. |
+| `minFrequency` / `maxFrequency` | Frequency range in Hz. |
+| `minDuration` / `maxDuration` | Duration range in seconds. |
+| `after_id` | Return calls with ID greater than this cursor. Forces `id` ascending order. |
+| `sort` | Field such as `datetime`, `duration`, `talkgroup`, `frequency`, or `id`. |
 | `order` | `asc` or `desc`. |
 
-`/api/v1/calls` remains unchanged and returns individual transmissions for
+### Incremental ingest for alerts and voice workflows
+
+`GET /api/v1/call-log` is the recommended poll endpoint. Pass `after_id` (use `0` on the first poll) and keep `nextAfterId` from the response. Ordering is deterministic by call ID, so a watcher can pull new traffic without missing or duplicating records.
+
+```bash
+# First poll
+curl -H "Authorization: Bearer sf_log_REPLACE_ME" \
+  "https://p7hub.projectseven.us/api/v1/call-log?after_id=0&limit=100"
+
+# Later polls
+curl -H "X-API-Key: sf_log_REPLACE_ME" \
+  "https://p7hub.projectseven.us/api/v1/call-log?after_id=1124569&limit=100"
+```
+
+Example response:
+
+```json
+{
+  "calls": [
+    {
+      "id": 1124570,
+      "sourceId": "sdr-okc",
+      "sourceLabel": "OKC SDR",
+      "dateTime": 1781752255,
+      "systemLabel": "OKWIN",
+      "talkgroup": 3247,
+      "talkgroupLabel": "OKC PD Santa Fe",
+      "talkgroupGroup": "Oklahoma City",
+      "frequency": 853175000,
+      "duration": 1.4142,
+      "transcriptText": "shots fired downtown",
+      "transcriptStatus": "done",
+      "audioUrl": "/api/v1/calls/1124570/audio"
+    }
+  ],
+  "nextAfterId": 1124570,
+  "hasMore": false,
+  "limit": 100
+}
+```
+
+Fetch audio with the same key:
+
+```bash
+curl -H "Authorization: Bearer sf_log_REPLACE_ME" \
+  -o call-1124570.audio \
+  "https://p7hub.projectseven.us/api/v1/calls/1124570/audio"
+```
+
+Keyword search across transcripts and metadata:
+
+```bash
+curl -H "Authorization: Bearer sf_log_REPLACE_ME" \
+  "https://p7hub.projectseven.us/api/v1/call-log?q=shots%20fired&hasTranscript=true&from=1781750000&to=1781759999"
+```
+
+A lightweight poll loop is enough for alerting: search or watch talkgroups, then play `audioUrl` or tune a matching radio-set stream. Existing Discord/incident integrations remain incident-scoped and are unchanged.
+
+`/api/v1/calls` still returns a bare array of transmissions for recorder, federation, mobile, and the web console. Session callers continue to see redacted placeholders for calls they cannot hear. Call Log API keys omit unreadable or out-of-scope calls instead of returning redacted rows.
+
+`/api/v1/calls` remains backward compatible and returns individual transmissions for
 existing recorder, federation, and mobile clients. `/api/v1/conversations`
 uses the same filters and sort options, but combines calls when the next call
 starts within `CONVERSATION_GAP_SECONDS` (default `4`) after the prior call
