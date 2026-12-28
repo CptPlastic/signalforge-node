@@ -138,13 +138,24 @@ func openCallLogTestDB(t *testing.T) *database.DB {
 	t.Helper()
 	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_URL"))
 	if dsn == "" {
-		dsn = "postgres://p7scanner:p7scanner@127.0.0.1:5432/p7scanner?sslmode=disable"
+		dsn = os.Getenv("DATABASE_URL")
 	}
-	db, err := database.Open(dsn)
+	if dsn == "" {
+		dsn = "postgres://p7scanner@localhost:5432/p7scanner?sslmode=disable"
+	}
+	unlock, err := database.LockAuthTestsDSN(dsn)
 	if err != nil {
 		t.Skipf("postgres unavailable: %v", err)
 	}
-	t.Cleanup(func() { _ = db.Close() })
+	db, err := database.Open(dsn)
+	if err != nil {
+		unlock()
+		t.Skipf("postgres unavailable: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = db.Close()
+		unlock()
+	})
 	db.SetAutoApproveUsers(true)
 	return db
 }

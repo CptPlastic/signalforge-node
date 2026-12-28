@@ -318,7 +318,7 @@ function UserManagementPanel({
   }
 
   async function submitPassword(user: UserRecord) {
-    if (newPassword.length < 8) {
+    if (newPassword.trim().length < 8) {
       globalThis.window.alert('Password must be at least 8 characters.')
       return
     }

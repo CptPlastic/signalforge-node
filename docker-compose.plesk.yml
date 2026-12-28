@@ -59,8 +59,10 @@ services:
     env_file:
       - path: .env.production
         required: false
+        format: raw
       - path: .env
         required: false
+        format: raw
     environment:
       LISTEN_ADDR: :8080
       DATABASE_URL: ${DATABASE_URL:-postgres://${POSTGRES_USER:-p7scanner}:${POSTGRES_PASSWORD:-change-me-strong}@postgres:5432/${POSTGRES_DB:-p7scanner}?sslmode=disable}
@@ -96,6 +98,7 @@ services:
       # avoids compose re-parsing $ characters inside passwords).
       AUTH_BOOTSTRAP_EMAIL:
       AUTH_BOOTSTRAP_PASSWORD:
+      AUTH_BOOTSTRAP_RESET_PASSWORD:
       AUTH_PASSWORD_LOGIN_ENABLED:
       AUTH_AUTO_APPROVE_USERS:
       # Pass-through (no ${}) so Portainer stack env reaches the api container reliably.
@@ -110,6 +113,7 @@ services:
       SPACES_ENDPOINT:
     volumes:
       - call_archive_data:/data/call-archive
+      - .:/stack:ro
     depends_on:
       postgres:
         condition: service_healthy

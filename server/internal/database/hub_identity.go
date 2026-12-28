@@ -496,6 +496,11 @@ func (d *DB) DeleteFederatedPeerImports(peerHubID string) (FederatedPeerImportDe
 		return stats, err
 	}
 	stats.SourcesDeleted, _ = sourcesResult.RowsAffected()
+	if stats.CallsDeleted > 0 {
+		if err := d.refreshTalkgroupIndexFromCalls(); err != nil {
+			return stats, err
+		}
+	}
 	return stats, nil
 }
 

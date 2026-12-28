@@ -27,25 +27,13 @@ func (d *DB) ListTalkgroupSettings() ([]TalkgroupSetting, error) {
 // ListTalkgroupGroups returns visible distinct non-empty talkgroup_group values, sorted alphabetically.
 func (d *DB) ListTalkgroupGroups(userID string, includeAll bool) ([]string, error) {
 	query := `
-		SELECT DISTINCT c.talkgroup_group
-		FROM calls c
-		LEFT JOIN ingestion_sources s ON s.id = c.source_id
-		WHERE c.talkgroup_group <> ''`
+		SELECT DISTINCT i.talkgroup_group
+		FROM call_talkgroup_index i
+		LEFT JOIN ingestion_sources s ON s.id = NULLIF(i.source_id, '')
+		WHERE i.talkgroup_group <> ''`
 	args := []any{}
-	if !includeAll {
-		query += `
-			AND (
-				c.user_id = $1
-				OR s.user_id = $1
-				OR s.is_shared = TRUE
-				OR EXISTS (
-					SELECT 1 FROM ingestion_source_user_shares sh
-					WHERE sh.source_id = c.source_id AND sh.user_id = $1
-				)
-			)`
-		args = append(args, userID)
-	}
-	query += ` ORDER BY c.talkgroup_group ASC`
+	query += talkgroupIndexVisibilitySQL(includeAll, userID, &args)
+	query += ` ORDER BY i.talkgroup_group ASC`
 	rows, err := d.db.Query(query, args...)
 	if err != nil {
 		return nil, err
@@ -107,6 +95,9 @@ func (d *DB) DeleteTalkgroup(talkgroup int) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	if _, err := tx.Exec(`DELETE FROM call_talkgroup_index WHERE talkgroup = $1`, talkgroup); err != nil {
+		return 0, err
+	}
 
 	if err := tx.Commit(); err != nil {
 		return 0, err
@@ -117,25 +108,13 @@ func (d *DB) DeleteTalkgroup(talkgroup int) (int64, error) {
 // ListDistinctTalkgroups returns one visible entry per talkgroup ID using metadata from the most recent call.
 func (d *DB) ListDistinctTalkgroups(userID string, includeAll bool) ([]TalkgroupInfo, error) {
 	query := `
-		SELECT DISTINCT ON (c.talkgroup) c.talkgroup, c.talkgroup_label, c.talkgroup_group, c.system_label
-		FROM calls c
-		LEFT JOIN ingestion_sources s ON s.id = c.source_id
-		WHERE c.talkgroup > 0`
+		SELECT DISTINCT ON (i.talkgroup) i.talkgroup, i.talkgroup_label, i.talkgroup_group, i.system_label
+		FROM call_talkgroup_index i
+		LEFT JOIN ingestion_sources s ON s.id = NULLIF(i.source_id, '')
+		WHERE i.talkgroup > 0`
 	args := []any{}
-	if !includeAll {
-		query += `
-			AND (
-				c.user_id = $1
-				OR s.user_id = $1
-				OR s.is_shared = TRUE
-				OR EXISTS (
-					SELECT 1 FROM ingestion_source_user_shares sh
-					WHERE sh.source_id = c.source_id AND sh.user_id = $1
-				)
-			)`
-		args = append(args, userID)
-	}
-	query += ` ORDER BY c.talkgroup, c.datetime DESC`
+	query += talkgroupIndexVisibilitySQL(includeAll, userID, &args)
+	query += ` ORDER BY i.talkgroup, i.last_datetime DESC, i.last_call_id DESC`
 	rows, err := d.db.Query(query, args...)
 	if err != nil {
 		return nil, err

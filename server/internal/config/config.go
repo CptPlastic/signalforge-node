@@ -37,6 +37,7 @@ type Config struct {
 	DiscordBotInstances           []string
 	AuthBootstrapEmail            string
 	AuthBootstrapPassword         string
+	AuthBootstrapResetPassword    bool
 	AuthAutoApproveUsers          bool
 	AuthPasswordLoginEnabled      bool
 	ConversationGapSeconds        float64
@@ -84,7 +85,8 @@ func Load() (Config, error) {
 		DiscordBotWorkerToken:         strings.TrimSpace(getEnv("DISCORD_BOT_WORKER_TOKEN", "")),
 		DiscordBotInstances:           parseCommaList(getEnv("DISCORD_BOT_INSTANCES", "signal1")),
 		AuthBootstrapEmail:            strings.ToLower(strings.TrimSpace(getEnv("AUTH_BOOTSTRAP_EMAIL", ""))),
-		AuthBootstrapPassword:         getEnv("AUTH_BOOTSTRAP_PASSWORD", ""),
+		AuthBootstrapPassword:         strings.TrimSpace(getEnv("AUTH_BOOTSTRAP_PASSWORD", "")),
+		AuthBootstrapResetPassword:    getBoolEnv("AUTH_BOOTSTRAP_RESET_PASSWORD", false),
 		AuthAutoApproveUsers:          getBoolEnv("AUTH_AUTO_APPROVE_USERS", false),
 		AuthPasswordLoginEnabled:      getBoolEnv("AUTH_PASSWORD_LOGIN_ENABLED", false),
 		ConversationGapSeconds:        getFloat64Env("CONVERSATION_GAP_SECONDS", 4),
@@ -110,7 +112,7 @@ func Load() (Config, error) {
 
 	// If bootstrap credentials are configured, password login is implied even when
 	// operators forget AUTH_PASSWORD_LOGIN_ENABLED (common in Portainer/Plesk stacks).
-	if cfg.AuthBootstrapEmail != "" && strings.TrimSpace(cfg.AuthBootstrapPassword) != "" {
+	if cfg.AuthBootstrapEmail != "" && cfg.AuthBootstrapPassword != "" {
 		cfg.AuthPasswordLoginEnabled = true
 	}
 	if cfg.ConversationGapSeconds < 0 {

@@ -280,9 +280,9 @@ func (h *handler) handlePasswordLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	email := strings.ToLower(strings.TrimSpace(req.Email))
-	password := strings.TrimSpace(req.Password)
-	if email == "" || !strings.Contains(email, "@") || password == "" {
+	email := database.NormalizeEmail(req.Email)
+	password := req.Password
+	if email == "" || !strings.Contains(email, "@") || database.NormalizePassword(password) == "" {
 		http.Error(w, "invalid email or password", http.StatusBadRequest)
 		return
 	}
@@ -324,7 +324,7 @@ func (h *handler) handleRequestMagicLink(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	email := strings.ToLower(strings.TrimSpace(req.Email))
+	email := database.NormalizeEmail(req.Email)
 	if email == "" || !strings.Contains(email, "@") {
 		http.Error(w, "invalid email", http.StatusBadRequest)
 		return
@@ -411,7 +411,7 @@ func (h *handler) handleVerifyMagicCode(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
-	email := strings.ToLower(strings.TrimSpace(req.Email))
+	email := database.NormalizeEmail(req.Email)
 	code := strings.TrimSpace(req.Code)
 	if email == "" || code == "" {
 		http.Error(w, "missing email or code", http.StatusBadRequest)

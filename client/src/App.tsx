@@ -379,6 +379,9 @@ function App() {
   const [callPageSize, setCallPageSize] = useState(getStoredCallPageSize)
   const [savedCallIds, setSavedCallIds] = useState<Set<number>>(new Set())
   const [radioSets, setRadioSets] = useState<RadioSet[]>([])
+  const [rsListLoading, setRsListLoading] = useState(false)
+  const [talkgroupsLoading, setTalkgroupsLoading] = useState(false)
+  const [groupsLoading, setGroupsLoading] = useState(true)
   const [selectedSetID, setSelectedSetID] = useState('')
   const [rsPlayingID, setRsPlayingID] = useState<string | null>(null)
   const [pttSetID, setPTTSetID] = useState<string | null>(null)
@@ -544,10 +547,21 @@ function App() {
     console.error(err)
     })
 
-  const refreshDistinctTalkgroups = () =>
-    api.distinctTalkgroups()
+  const refreshDistinctTalkgroups = () => {
+    setTalkgroupsLoading(true)
+    return api.distinctTalkgroups()
       .then(setDistinctTalkgroups)
       .catch(console.error)
+      .finally(() => setTalkgroupsLoading(false))
+  }
+
+  const refreshRadioSets = () => {
+    setRsListLoading(true)
+    return api.radioSets()
+      .then(setRadioSets)
+      .catch(console.error)
+      .finally(() => setRsListLoading(false))
+  }
 
   const applyHubIdentity = (identity: HubIdentity) => {
     setHubIdentity(identity)
@@ -647,22 +661,24 @@ function App() {
         // Account view will show magic-link only.
       }
     })()
-    Promise.all([
-      api.calls({ limit: 500, sort: 'datetime', order: 'desc' }),
-      api.conversations({ limit: 500, sort: 'datetime', order: 'desc' }),
-      api.talkgroupSettings(),
-      api.callGroups(),
-      refreshSources(),
-      refreshAPIHealth(),
-    ])
-      .then(([callRows, conversationRows, settings, groups]) => {
-        setCalls(callRows)
-        setConversations(conversationRows)
+    api.calls({ limit: 500, sort: 'datetime', order: 'desc' })
+      .then(setCalls)
+      .catch(console.error)
+    api.conversations({ limit: 500, sort: 'datetime', order: 'desc' })
+      .then(setConversations)
+      .catch(console.error)
+    api.talkgroupSettings()
+      .then((settings) => {
         const mapped = Object.fromEntries(settings.map((s) => [s.talkgroup, s]))
         setSettingsMap(mapped)
-        setAllGroups(groups)
       })
       .catch(console.error)
+    api.callGroups()
+      .then(setAllGroups)
+      .catch(console.error)
+      .finally(() => setGroupsLoading(false))
+    refreshSources().catch(console.error)
+    refreshAPIHealth()
 
   refreshAuthSession()
   }, [])
@@ -671,14 +687,16 @@ function App() {
     if (!authUser) {
       setRadioSets([])
       setDistinctTalkgroups([])
+      setRsListLoading(false)
+      setTalkgroupsLoading(false)
       setHubIdentity(null)
       setHubInvites([])
       setHubPeers([])
       setFederationStatus(null)
       return
     }
-    api.radioSets().then(setRadioSets).catch(console.error)
-    refreshDistinctTalkgroups()
+    void refreshRadioSets()
+    void refreshDistinctTalkgroups()
     refreshHubIdentity()
     refreshHubInvites()
     refreshHubPeers()
@@ -1280,7 +1298,7 @@ function App() {
 
   async function passwordLogin() {
     const email = authEmail.trim()
-    const password = authPassword
+    const password = authPassword.trim()
     if (!email) {
       setAuthError('Email is required')
       return
@@ -2322,8 +2340,11 @@ function App() {
               audioDevices={audioDevices}
               audioRef={audioRef}
               distinctTalkgroups={distinctTalkgroups}
+              talkgroupsLoading={talkgroupsLoading}
+              groupsLoading={groupsLoading}
               enumerateAudioDevices={enumerateAudioDevices}
               radioSets={radioSets}
+              rsListLoading={rsListLoading}
               rsCreateTGs={rsCreateTGs}
               rsCreateMode={rsCreateMode}
               rsCreateGroups={rsCreateGroups}
@@ -2734,7 +2755,7 @@ function App() {
                 setRsPlayingID(radioSetId)
                 setActiveView('radio-sets')
               }}
-              onRefreshRadioSets={() => api.radioSets().then(setRadioSets).catch(console.error)}
+              onRefreshRadioSets={() => { void refreshRadioSets() }}
             />
           </main>
         ) : (

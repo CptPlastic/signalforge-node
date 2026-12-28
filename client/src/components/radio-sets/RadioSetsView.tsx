@@ -8,8 +8,11 @@ type RadioSetsViewProps = Readonly<{
   audioRef: RefObject<HTMLAudioElement | null>
   allGroups: string[]
   distinctTalkgroups: TalkgroupInfo[]
+  talkgroupsLoading: boolean
+  groupsLoading: boolean
   enumerateAudioDevices: () => void
   radioSets: RadioSet[]
+  rsListLoading: boolean
   rsCreateTGs: number[]
   rsCreateMode: RadioSetSelectionMode
   rsCreateGroups: string[]
@@ -139,8 +142,11 @@ export function RadioSetsView({
   audioRef,
   allGroups,
   distinctTalkgroups,
+  talkgroupsLoading,
+  groupsLoading,
   enumerateAudioDevices,
   radioSets,
+  rsListLoading,
   rsCreateTGs,
   rsCreateMode,
   rsCreateGroups,
@@ -419,7 +425,7 @@ export function RadioSetsView({
                   )
                 })}
                 {distinctTalkgroups.length === 0 && (
-                  <p className="text-[10px] text-console-muted px-2 py-2">No talkgroups seen yet</p>
+                  <p className="text-[10px] text-console-muted px-2 py-2">{talkgroupsLoading ? 'Loading talkgroups…' : 'No talkgroups seen yet'}</p>
                 )}
               </div>
             </div>
@@ -456,7 +462,7 @@ export function RadioSetsView({
                   )
                 })}
                 {allGroups.length === 0 && (
-                  <p className="text-[10px] text-console-muted px-2 py-2">No groups seen yet</p>
+                  <p className="text-[10px] text-console-muted px-2 py-2">{groupsLoading ? 'Loading groups…' : 'No groups seen yet'}</p>
                 )}
               </div>
             </div>
@@ -473,7 +479,9 @@ export function RadioSetsView({
         </div>
       )}
 
-      {radioSets.length === 0 ? (
+      {rsListLoading && radioSets.length === 0 ? (
+        <p className="text-xs text-console-muted">Loading radio sets…</p>
+      ) : radioSets.length === 0 ? (
         <p className="text-xs text-console-muted">No radio sets created yet</p>
       ) : (
         <div className="flex flex-col gap-2">
@@ -750,7 +758,7 @@ export function RadioSetsView({
                             )
                           })}
                           {distinctTalkgroups.length === 0 && (
-                            <p className="text-[10px] text-console-muted px-2 py-2">No talkgroups seen yet</p>
+                            <p className="text-[10px] text-console-muted px-2 py-2">{talkgroupsLoading ? 'Loading talkgroups…' : 'No talkgroups seen yet'}</p>
                           )}
                         </div>
                       </div>
@@ -787,7 +795,7 @@ export function RadioSetsView({
                             )
                           })}
                           {allGroups.length === 0 && (
-                            <p className="text-[10px] text-console-muted px-2 py-2">No groups seen yet</p>
+                            <p className="text-[10px] text-console-muted px-2 py-2">{groupsLoading ? 'Loading groups…' : 'No groups seen yet'}</p>
                           )}
                         </div>
                       </div>

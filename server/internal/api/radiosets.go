@@ -53,20 +53,7 @@ func validateRadioSetRequest(req radioSetRequest) string {
 }
 
 func (h *handler) attachRadioSetSourceIDs(sets []database.RadioSet) error {
-	for i := range sets {
-		var sourceIDs []string
-		var err error
-		if sets[i].IsGroupsMode() {
-			sourceIDs, err = h.db.ListSourceIDsForTalkgroupGroups(sets[i].TalkgroupGroups)
-		} else {
-			sourceIDs, err = h.db.ListSourceIDsForTalkgroups(sets[i].Talkgroups)
-		}
-		if err != nil {
-			return err
-		}
-		sets[i].SourceIDs = sourceIDs
-	}
-	return nil
+	return h.db.AttachRadioSetSourceIDs(sets)
 }
 
 // resolveRadioSet returns a set the caller may manage: own sets for everyone, any set for admins.

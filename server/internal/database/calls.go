@@ -34,10 +34,13 @@ func (d *DB) InsertCall(c *Call, audio []byte) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
+	c.ID = id
+	if err := upsertTalkgroupIndex(tx, c); err != nil {
+		return 0, err
+	}
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
-	c.ID = id
 	return id, nil
 }
 
@@ -264,7 +267,7 @@ func (d *DB) ListDistinctTalkgroupsForGroups(groups []string, systemLabels []str
 		args = append(args, g)
 	}
 	q := fmt.Sprintf(
-		`SELECT DISTINCT talkgroup FROM calls WHERE talkgroup_group IN (%s)`,
+		`SELECT DISTINCT talkgroup FROM call_talkgroup_index WHERE talkgroup_group IN (%s)`,
 		strings.Join(ph, ","),
 	)
 	if len(systemLabels) > 0 {

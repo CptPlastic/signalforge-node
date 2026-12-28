@@ -25,6 +25,7 @@ export function CallLogKeysPanel() {
   const [radioSetIds, setRadioSetIds] = useState<string[]>([])
   const [createdSecret, setCreatedSecret] = useState('')
   const [loading, setLoading] = useState(true)
+  const [scopeLoading, setScopeLoading] = useState(true)
   const [creating, setCreating] = useState(false)
   const [revokingID, setRevokingID] = useState<string | null>(null)
   const [error, setError] = useState('')
@@ -37,21 +38,33 @@ export function CallLogKeysPanel() {
 
   async function refresh() {
     setLoading(true)
+    setScopeLoading(true)
     setError('')
-    try {
-      const [nextKeys, nextSources, nextSets] = await Promise.all([
-        api.listCallLogKeys(),
-        api.ingestionSources(),
-        api.radioSets(),
-      ])
-      setKeys(nextKeys)
-      setSources(nextSources)
-      setRadioSets(nextSets)
-    } catch (err) {
-      setError(getErrorMessage(err, 'Could not load Call Log API keys'))
-    } finally {
-      setLoading(false)
-    }
+    const keysPromise = api.listCallLogKeys()
+      .then((nextKeys) => {
+        setKeys(nextKeys)
+      })
+      .catch((err) => {
+        setError(getErrorMessage(err, 'Could not load Call Log API keys'))
+      })
+      .finally(() => {
+        setLoading(false)
+      })
+    const scopePromise = Promise.all([
+      api.ingestionSources(),
+      api.radioSets(),
+    ])
+      .then(([nextSources, nextSets]) => {
+        setSources(nextSources)
+        setRadioSets(nextSets)
+      })
+      .catch((err) => {
+        setError((prev) => prev || getErrorMessage(err, 'Could not load key scope options'))
+      })
+      .finally(() => {
+        setScopeLoading(false)
+      })
+    await Promise.all([keysPromise, scopePromise])
   }
 
   useEffect(() => {
@@ -111,9 +124,9 @@ export function CallLogKeysPanel() {
           type="button"
           onClick={() => void refresh()}
           className="px-2 py-1 border border-console-border text-console-muted rounded text-[10px] hover:border-console-accent hover:text-console-accent"
-          disabled={loading}
+          disabled={loading || scopeLoading}
         >
-          {loading ? 'LOADING...' : 'REFRESH'}
+          {loading || scopeLoading ? 'LOADING...' : 'REFRESH'}
         </button>
       </div>
 
@@ -169,7 +182,8 @@ export function CallLogKeysPanel() {
           <p className="console-label text-[10px]">OPTIONAL SOURCE SCOPE</p>
           <p className="text-[10px] text-console-muted">Leave empty to allow every source this account can already hear.</p>
           <div className="max-h-32 overflow-auto border border-console-border rounded p-2 flex flex-col gap-1">
-            {sourceOptions.length === 0 && <span className="text-[10px] text-console-muted">No sources available</span>}
+            {scopeLoading && sourceOptions.length === 0 && <span className="text-[10px] text-console-muted">Loading sources...</span>}
+            {!scopeLoading && sourceOptions.length === 0 && <span className="text-[10px] text-console-muted">No sources available</span>}
             {sourceOptions.map((source) => (
               <label key={source.id} className="flex items-center gap-2 text-[10px]">
                 <input
@@ -186,7 +200,8 @@ export function CallLogKeysPanel() {
           <p className="console-label text-[10px]">OPTIONAL RADIO SET SCOPE</p>
           <p className="text-[10px] text-console-muted">Leave empty to allow every talkgroup this account can already hear.</p>
           <div className="max-h-32 overflow-auto border border-console-border rounded p-2 flex flex-col gap-1">
-            {radioSets.length === 0 && <span className="text-[10px] text-console-muted">No radio sets available</span>}
+            {scopeLoading && radioSets.length === 0 && <span className="text-[10px] text-console-muted">Loading radio sets...</span>}
+            {!scopeLoading && radioSets.length === 0 && <span className="text-[10px] text-console-muted">No radio sets available</span>}
             {radioSets.map((set) => (
               <label key={set.id} className="flex items-center gap-2 text-[10px]">
                 <input

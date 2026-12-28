@@ -13,10 +13,41 @@ var (
 	ErrPendingUser  = errors.New("pending user")
 )
 
+func scanUserAccount(scanner interface {
+	Scan(dest ...any) error
+}) (User, error) {
+	var user User
+	err := scanner.Scan(
+		&user.ID, &user.Email, &user.Role, &user.Status, &user.CreatedAt, &user.UpdatedAt,
+	)
+	return user, err
+}
+
+func (d *DB) getUserByNormalizedEmail(email string) (User, error) {
+	return scanUserAccount(d.db.QueryRow(`
+		SELECT id, email, role, status, created_at, updated_at
+		FROM users
+		WHERE LOWER(BTRIM(email)) = $1
+		ORDER BY CASE WHEN email = $1 THEN 0 ELSE 1 END, created_at ASC
+		LIMIT 1
+	`, email))
+}
+
 // EnsureUserByEmail finds or creates a user account for the given email.
 func (d *DB) EnsureUserByEmail(email string) (User, error) {
+	email = NormalizeEmail(email)
+	if email == "" {
+		return User{}, fmt.Errorf("email is required")
+	}
+
+	if user, err := d.getUserByNormalizedEmail(email); err == nil {
+		return user, nil
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return User{}, err
+	}
+
 	now := time.Now().Unix()
-	userID := fmt.Sprintf("usr_%d", time.Now().UnixMilli())
+	userID := randomToken("usr_")
 	role := "user"
 	status := "pending"
 	if d.autoApproveUsers {
@@ -34,23 +65,12 @@ func (d *DB) EnsureUserByEmail(email string) (User, error) {
 		INSERT INTO users (id, email, role, status, created_at, updated_at)
 		VALUES ($1, $2, $3, $4, $5, $6)
 		ON CONFLICT (email) DO NOTHING
-	`, userID, strings.ToLower(strings.TrimSpace(email)), role, status, now, now)
+	`, userID, email, role, status, now, now)
 	if err != nil {
 		return User{}, err
 	}
 
-	var user User
-	err = d.db.QueryRow(`
-		SELECT id, email, role, status, created_at, updated_at
-		FROM users WHERE email = $1
-	`, strings.ToLower(strings.TrimSpace(email))).Scan(
-		&user.ID, &user.Email, &user.Role, &user.Status, &user.CreatedAt, &user.UpdatedAt,
-	)
-	if err != nil {
-		return User{}, err
-	}
-
-	return user, nil
+	return d.getUserByNormalizedEmail(email)
 }
 
 // CreateMagicLinkToken creates a one-time magic-link token for a user's email.
@@ -88,7 +108,7 @@ func (d *DB) CreateMagicLinkToken(email string, ttl time.Duration) (string, stri
 // given email, then creates a session. This lets a user finish sign-in without
 // leaving the app to click the emailed link.
 func (d *DB) VerifyMagicLinkCode(email, code string, sessionTTL time.Duration) (User, string, error) {
-	email = strings.ToLower(strings.TrimSpace(email))
+	email = NormalizeEmail(email)
 	code = strings.TrimSpace(code)
 	if email == "" || code == "" {
 		return User{}, "", sql.ErrNoRows
@@ -448,11 +468,18 @@ func (d *DB) DeleteUser(userID string) (bool, error) {
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
+	if err := d.refreshTalkgroupIndexFromCalls(); err != nil {
+		return true, err
+	}
 	return true, nil
 }
 
 // SetUserPassword hashes and stores a password for the user.
 func (d *DB) SetUserPassword(userID, password string) (bool, error) {
+	password = NormalizePassword(password)
+	if password == "" {
+		return false, nil
+	}
 	hash, err := hashPassword(password)
 	if err != nil {
 		return false, err
@@ -519,9 +546,8 @@ func (d *DB) CreateUserSession(userID string, sessionTTL time.Duration) (string,
 
 // VerifyUserPassword returns the user when email and password match an active account.
 func (d *DB) VerifyUserPassword(email, password string) (User, error) {
-	email = strings.ToLower(strings.TrimSpace(email))
-	password = strings.TrimSpace(password)
-	if email == "" || password == "" {
+	email = NormalizeEmail(email)
+	if email == "" || NormalizePassword(password) == "" {
 		return User{}, sql.ErrNoRows
 	}
 
@@ -533,7 +559,9 @@ func (d *DB) VerifyUserPassword(email, password string) (User, error) {
 		       COALESCE(dispatcher_enabled, FALSE),
 		       password_hash, created_at, updated_at
 		FROM users
-		WHERE email = $1
+		WHERE LOWER(BTRIM(email)) = $1
+		ORDER BY CASE WHEN email = $1 THEN 0 ELSE 1 END, created_at ASC
+		LIMIT 1
 	`, email).Scan(
 		&user.ID, &user.Email, &user.Role, &user.Status,
 		&user.TxEnabled, &user.DispatcherEnabled,
@@ -557,33 +585,82 @@ func (d *DB) VerifyUserPassword(email, password string) (User, error) {
 	return user, nil
 }
 
-// BootstrapAuthUser creates or updates the bootstrap admin with a password hash.
-func (d *DB) BootstrapAuthUser(email, passwordHash string) error {
-	email = strings.ToLower(strings.TrimSpace(email))
-	passwordHash = strings.TrimSpace(passwordHash)
-	if email == "" || passwordHash == "" {
+func (d *DB) userPasswordHash(userID string) (string, error) {
+	var passwordHash sql.NullString
+	err := d.db.QueryRow(`SELECT password_hash FROM users WHERE id = $1`, userID).Scan(&passwordHash)
+	if err != nil {
+		return "", err
+	}
+	if !passwordHash.Valid {
+		return "", nil
+	}
+	return strings.TrimSpace(passwordHash.String), nil
+}
+
+// EnsureBootstrapAdmin creates the bootstrap admin if needed. Existing password
+// hashes are preserved unless the account has none, the stored hash still matches
+// an untrimmed bootstrap password, or resetPassword is true.
+func (d *DB) EnsureBootstrapAdmin(email, password string, resetPassword bool) error {
+	email = NormalizeEmail(email)
+	rawPassword := password
+	password = NormalizePassword(password)
+	if email == "" || password == "" {
 		return nil
 	}
 	now := time.Now().Unix()
 
-	var existingID string
-	err := d.db.QueryRow(`SELECT id FROM users WHERE email = $1`, email).Scan(&existingID)
+	user, err := d.getUserByNormalizedEmail(email)
 	if errors.Is(err, sql.ErrNoRows) {
-		userID := fmt.Sprintf("usr_%d", time.Now().UnixMilli())
+		hash, hashErr := hashPassword(password)
+		if hashErr != nil {
+			return hashErr
+		}
+		userID := randomToken("usr_")
 		_, err = d.db.Exec(`
 			INSERT INTO users (id, email, role, status, password_hash, created_at, updated_at)
 			VALUES ($1, $2, 'admin', 'active', $3, $4, $4)
-		`, userID, email, passwordHash, now)
+		`, userID, email, hash, now)
 		return err
 	}
 	if err != nil {
 		return err
 	}
-	_, err = d.db.Exec(`
+
+	if user.Email != email {
+		if _, err := d.db.Exec(`UPDATE users SET email = $2, updated_at = $3 WHERE id = $1`, user.ID, email, now); err != nil {
+			return err
+		}
+	}
+
+	existingHash, err := d.userPasswordHash(user.ID)
+	if err != nil {
+		return err
+	}
+
+	shouldSetPassword := resetPassword || existingHash == ""
+	if !shouldSetPassword && rawPassword != password &&
+		!PasswordMatchesHash(existingHash, password) &&
+		PasswordMatchesHash(existingHash, rawPassword) {
+		// Repair hashes created from an untrimmed AUTH_BOOTSTRAP_PASSWORD.
+		shouldSetPassword = true
+	}
+
+	if _, err := d.db.Exec(`
 		UPDATE users
-		SET role = 'admin', status = 'active', password_hash = $2, updated_at = $3
+		SET role = 'admin', status = 'active', updated_at = $2
 		WHERE id = $1
-	`, existingID, passwordHash, now)
+	`, user.ID, now); err != nil {
+		return err
+	}
+	if !shouldSetPassword {
+		return nil
+	}
+
+	hash, err := hashPassword(password)
+	if err != nil {
+		return err
+	}
+	_, err = d.SetUserPasswordHash(user.ID, hash)
 	return err
 }
 

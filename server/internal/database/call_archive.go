@@ -25,7 +25,7 @@ func (d *DB) GetCallStorageStats() (CallStorageStats, error) {
 	var stats CallStorageStats
 	err := d.db.QueryRow(`
 		SELECT COUNT(*),
-		       COALESCE(SUM(octet_length(audio)), 0),
+		       COALESCE(SUM(pg_column_size(audio)), 0),
 		       COALESCE(MIN(datetime), 0),
 		       COALESCE(MAX(datetime), 0)
 		FROM calls`).Scan(&stats.CallCount, &stats.AudioBytes, &stats.OldestCallAt, &stats.NewestCallAt)
@@ -43,7 +43,7 @@ func (d *DB) CountCallsOlderThan(cutoffUnix int64) (int64, error) {
 func (d *DB) SumAudioBytesOlderThan(cutoffUnix int64) (int64, error) {
 	var total int64
 	err := d.db.QueryRow(
-		`SELECT COALESCE(SUM(octet_length(audio)), 0) FROM calls WHERE datetime < $1`,
+		`SELECT COALESCE(SUM(pg_column_size(audio)), 0) FROM calls WHERE datetime < $1`,
 		cutoffUnix,
 	).Scan(&total)
 	return total, err
@@ -98,12 +98,25 @@ func (d *DB) DeleteCallsByIDs(ids []int64) (int64, error) {
 		placeholders[i] = fmt.Sprintf("$%d", i+1)
 		args[i] = id
 	}
+	keys, err := d.talkgroupIndexKeysForCallIDs(ids)
+	if err != nil {
+		return 0, err
+	}
 	q := `DELETE FROM calls WHERE id IN (` + strings.Join(placeholders, ",") + `)`
 	result, err := d.db.Exec(q, args...)
 	if err != nil {
 		return 0, err
 	}
-	return result.RowsAffected()
+	deleted, err := result.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if deleted > 0 {
+		if refreshErr := d.refreshTalkgroupIndexKeys(keys); refreshErr != nil {
+			return deleted, refreshErr
+		}
+	}
+	return deleted, nil
 }
 
 // VacuumCallsTable reclaims dead tuple space after bulk deletes. Use full=true to

@@ -36,6 +36,7 @@ These endpoints remain public for bootstrapping auth and health checks:
 - `GET /api/v1/version` — version/build metadata
 - `POST /api/v1/auth/magic-link` — request login link
 - `GET /api/v1/auth/verify?token=X` — verify and login
+- `POST /api/v1/auth/login` — email/password login when `AUTH_PASSWORD_LOGIN_ENABLED=true` or bootstrap credentials are set
 - `POST /api/call-upload` — ingestion endpoint (uses API key from source)
 
 ## Frontend Changes

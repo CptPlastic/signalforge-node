@@ -14,7 +14,6 @@ import (
 	"github.com/projectseven-co-ltd/p7-scanner/server/internal/api"
 	"github.com/projectseven-co-ltd/p7-scanner/server/internal/config"
 	"github.com/projectseven-co-ltd/p7-scanner/server/internal/database"
-	"golang.org/x/crypto/bcrypt"
 )
 
 var (
@@ -126,13 +125,9 @@ func bootstrapAuthAdmin(logger *slog.Logger, db *database.DB, cfg config.Config)
 	if email == "" || password == "" {
 		return nil
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), 12)
-	if err != nil {
+	if err := db.EnsureBootstrapAdmin(email, password, cfg.AuthBootstrapResetPassword); err != nil {
 		return err
 	}
-	if err := db.BootstrapAuthUser(email, string(hash)); err != nil {
-		return err
-	}
-	logger.Info("bootstrap auth admin ensured", "email", email)
+	logger.Info("bootstrap auth admin ensured", "email", email, "resetPassword", cfg.AuthBootstrapResetPassword)
 	return nil
 }

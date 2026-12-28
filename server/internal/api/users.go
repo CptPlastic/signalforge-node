@@ -78,7 +78,7 @@ func (h *handler) ensureMoreThanOneActiveAdmin(w http.ResponseWriter, operation,
 }
 
 func validateUserPassword(password string) string {
-	password = strings.TrimSpace(password)
+	password = database.NormalizePassword(password)
 	if len(password) < minUserPasswordLength {
 		return "password must be at least 8 characters"
 	}
@@ -203,6 +203,7 @@ func (h *handler) handleSetUserPassword(w http.ResponseWriter, r *http.Request) 
 		http.Error(w, "invalid json", http.StatusBadRequest)
 		return
 	}
+	req.Password = database.NormalizePassword(req.Password)
 	if message := validateUserPassword(req.Password); message != "" {
 		http.Error(w, message, http.StatusBadRequest)
 		return

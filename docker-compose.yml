@@ -26,8 +26,10 @@ services:
     env_file:
       - path: .env.production
         required: false
+        format: raw
       - path: .env
         required: false
+        format: raw
     environment:
       LISTEN_ADDR: :8080
       DATABASE_URL: postgres://p7scanner@postgres:5432/p7scanner?sslmode=disable
@@ -49,6 +51,8 @@ services:
       TRANSCRIPTION_WORKER_TOKEN: ${TRANSCRIPTION_WORKER_TOKEN:-}
       TRANSCRIPTION_MIN_DURATION_SECONDS: ${TRANSCRIPTION_MIN_DURATION_SECONDS:-0.75}
       CONVERSATION_GAP_SECONDS: ${CONVERSATION_GAP_SECONDS:-4}
+    volumes:
+      - .:/stack:ro
     depends_on:
       postgres:
         condition: service_healthy

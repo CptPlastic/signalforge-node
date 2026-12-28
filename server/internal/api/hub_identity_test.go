@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -73,6 +74,9 @@ func TestNormalizeHubURLAllowsPublicHubURL(t *testing.T) {
 }
 
 func TestNormalizeHubURLRejectsUnresolvedHosts(t *testing.T) {
+	if _, lookupErr := net.LookupHost("nonexistent.invalid"); lookupErr == nil {
+		t.Skip("environment DNS resolves nonexistent.invalid")
+	}
 	_, err := normalizeHubURL("https://nonexistent.invalid")
 	if err == nil || !strings.Contains(err.Error(), "could not be resolved") {
 		t.Fatalf("normalizeHubURL unresolved host error = %v, want resolution error", err)

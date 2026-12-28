@@ -142,6 +142,10 @@ func (d *DB) migrate() error {
 		CREATE INDEX IF NOT EXISTS idx_federation_call_imports_peer_remote ON federation_call_imports(peer_hub_id, remote_call_id DESC);
 		CREATE INDEX IF NOT EXISTS idx_calls_datetime ON calls(datetime DESC);
 		CREATE INDEX IF NOT EXISTS idx_calls_talkgroup ON calls(talkgroup);
+		CREATE INDEX IF NOT EXISTS idx_calls_talkgroup_datetime ON calls (talkgroup, datetime DESC);
+		CREATE INDEX IF NOT EXISTS idx_calls_talkgroup_group ON calls (talkgroup_group) WHERE talkgroup_group <> '';
+		CREATE INDEX IF NOT EXISTS idx_calls_source_talkgroup ON calls (source_id, talkgroup);
+		CREATE INDEX IF NOT EXISTS idx_calls_user_id ON calls (user_id);
 		CREATE TABLE IF NOT EXISTS ingestion_sources (
 			id                  TEXT PRIMARY KEY,
 			user_id             TEXT,
@@ -245,6 +249,25 @@ func (d *DB) migrate() error {
 
 		-- Off-grid password auth (optional bootstrap admin via env).
 		ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT;
+		-- Keep one account per email regardless of historical mixed-case storage.
+		UPDATE users u
+		SET email = LOWER(BTRIM(email))
+		WHERE email <> LOWER(BTRIM(email))
+		  AND NOT EXISTS (
+			SELECT 1 FROM users other
+			WHERE other.id <> u.id
+			  AND LOWER(BTRIM(other.email)) = LOWER(BTRIM(u.email))
+		  );
+		DO $$ BEGIN
+			IF NOT EXISTS (
+				SELECT 1
+				FROM users
+				GROUP BY LOWER(BTRIM(email))
+				HAVING COUNT(*) > 1
+			) THEN
+				CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_lower ON users (LOWER(BTRIM(email)));
+			END IF;
+		END $$;
 
 		-- Radio sets can follow explicit talkgroup IDs or dynamic talkgroup_group names.
 		ALTER TABLE radio_sets ADD COLUMN IF NOT EXISTS selection_mode TEXT NOT NULL DEFAULT 'talkgroups';
@@ -356,6 +379,30 @@ func (d *DB) migrate() error {
 		CREATE INDEX IF NOT EXISTS idx_call_log_api_keys_user ON call_log_api_keys(user_id, created_at DESC);
 		CREATE INDEX IF NOT EXISTS idx_call_log_api_keys_hash ON call_log_api_keys(key_hash);
 		CREATE INDEX IF NOT EXISTS idx_calls_id_datetime ON calls(id, datetime);
+
+		-- Compact metadata catalog so radio-set / talkgroup / group listings do not
+		-- DISTINCT-scan the calls table (which stores audio BYTEA and can be huge).
+		CREATE TABLE IF NOT EXISTS call_talkgroup_index (
+			talkgroup        INTEGER NOT NULL,
+			talkgroup_group  TEXT    NOT NULL DEFAULT '',
+			system_label     TEXT    NOT NULL DEFAULT '',
+			source_id        TEXT    NOT NULL DEFAULT '',
+			user_id          TEXT    NOT NULL DEFAULT '',
+			talkgroup_label  TEXT    NOT NULL DEFAULT '',
+			last_datetime    BIGINT  NOT NULL DEFAULT 0,
+			last_call_id     BIGINT  NOT NULL DEFAULT 0,
+			PRIMARY KEY (talkgroup, talkgroup_group, system_label, source_id, user_id)
+		);
+		CREATE INDEX IF NOT EXISTS idx_call_talkgroup_index_talkgroup
+			ON call_talkgroup_index (talkgroup, last_datetime DESC, last_call_id DESC);
+		CREATE INDEX IF NOT EXISTS idx_call_talkgroup_index_group
+			ON call_talkgroup_index (talkgroup_group);
+		CREATE INDEX IF NOT EXISTS idx_call_talkgroup_index_source
+			ON call_talkgroup_index (source_id);
+		CREATE TABLE IF NOT EXISTS schema_meta (
+			key   TEXT PRIMARY KEY,
+			value TEXT NOT NULL
+		);
 	`)
 	return err
 }

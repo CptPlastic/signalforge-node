@@ -120,23 +120,14 @@ func (d *DB) ListSourceIDsForTalkgroups(talkgroups []int) ([]string, error) {
 	}
 	query := fmt.Sprintf(`
 		SELECT DISTINCT source_id
-		FROM calls
+		FROM call_talkgroup_index
 		WHERE source_id <> '' AND talkgroup IN (%s)
 		ORDER BY source_id ASC`, strings.Join(placeholders, ","))
 	rows, err := d.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	sourceIDs := make([]string, 0)
-	for rows.Next() {
-		var sourceID string
-		if err := rows.Scan(&sourceID); err != nil {
-			return nil, err
-		}
-		sourceIDs = append(sourceIDs, sourceID)
-	}
-	return sourceIDs, rows.Err()
+	return scanTalkgroupIndexKeys(rows)
 }
 
 // ListSourceIDsForTalkgroupGroups returns source IDs that have produced calls for any of the given groups.
@@ -152,23 +143,137 @@ func (d *DB) ListSourceIDsForTalkgroupGroups(groups []string) ([]string, error) 
 	}
 	query := fmt.Sprintf(`
 		SELECT DISTINCT source_id
-		FROM calls
+		FROM call_talkgroup_index
 		WHERE source_id <> '' AND talkgroup_group IN (%s)
 		ORDER BY source_id ASC`, strings.Join(placeholders, ","))
 	rows, err := d.db.Query(query, args...)
 	if err != nil {
 		return nil, err
 	}
+	return scanTalkgroupIndexKeys(rows)
+}
+
+// AttachRadioSetSourceIDs fills SourceIDs for each set from the talkgroup catalog.
+func (d *DB) AttachRadioSetSourceIDs(sets []RadioSet) error {
+	talkgroups := make([]int, 0)
+	groups := make([]string, 0)
+	seenTG := map[int]bool{}
+	seenGroup := map[string]bool{}
+	for _, set := range sets {
+		if set.IsGroupsMode() {
+			for _, group := range set.TalkgroupGroups {
+				if group == "" || seenGroup[group] {
+					continue
+				}
+				seenGroup[group] = true
+				groups = append(groups, group)
+			}
+			continue
+		}
+		for _, tg := range set.Talkgroups {
+			if seenTG[tg] {
+				continue
+			}
+			seenTG[tg] = true
+			talkgroups = append(talkgroups, tg)
+		}
+	}
+
+	tgSources, err := d.sourceIDsByTalkgroup(talkgroups)
+	if err != nil {
+		return err
+	}
+	groupSources, err := d.sourceIDsByTalkgroupGroup(groups)
+	if err != nil {
+		return err
+	}
+
+	for i := range sets {
+		seen := map[string]bool{}
+		sourceIDs := make([]string, 0)
+		add := func(ids []string) {
+			for _, id := range ids {
+				if id == "" || seen[id] {
+					continue
+				}
+				seen[id] = true
+				sourceIDs = append(sourceIDs, id)
+			}
+		}
+		if sets[i].IsGroupsMode() {
+			for _, group := range sets[i].TalkgroupGroups {
+				add(groupSources[group])
+			}
+		} else {
+			for _, tg := range sets[i].Talkgroups {
+				add(tgSources[tg])
+			}
+		}
+		sets[i].SourceIDs = sourceIDs
+	}
+	return nil
+}
+
+func (d *DB) sourceIDsByTalkgroup(talkgroups []int) (map[int][]string, error) {
+	out := make(map[int][]string, len(talkgroups))
+	if len(talkgroups) == 0 {
+		return out, nil
+	}
+	args := make([]any, 0, len(talkgroups))
+	placeholders := make([]string, len(talkgroups))
+	for i, tg := range talkgroups {
+		placeholders[i] = fmt.Sprintf("$%d", i+1)
+		args = append(args, tg)
+	}
+	rows, err := d.db.Query(fmt.Sprintf(`
+		SELECT DISTINCT talkgroup, source_id
+		FROM call_talkgroup_index
+		WHERE source_id <> '' AND talkgroup IN (%s)
+		ORDER BY talkgroup ASC, source_id ASC`, strings.Join(placeholders, ",")), args...)
+	if err != nil {
+		return nil, err
+	}
 	defer rows.Close()
-	sourceIDs := make([]string, 0)
 	for rows.Next() {
+		var talkgroup int
 		var sourceID string
-		if err := rows.Scan(&sourceID); err != nil {
+		if err := rows.Scan(&talkgroup, &sourceID); err != nil {
 			return nil, err
 		}
-		sourceIDs = append(sourceIDs, sourceID)
+		out[talkgroup] = append(out[talkgroup], sourceID)
 	}
-	return sourceIDs, rows.Err()
+	return out, rows.Err()
+}
+
+func (d *DB) sourceIDsByTalkgroupGroup(groups []string) (map[string][]string, error) {
+	out := make(map[string][]string, len(groups))
+	if len(groups) == 0 {
+		return out, nil
+	}
+	args := make([]any, 0, len(groups))
+	placeholders := make([]string, len(groups))
+	for i, group := range groups {
+		placeholders[i] = fmt.Sprintf("$%d", i+1)
+		args = append(args, group)
+	}
+	rows, err := d.db.Query(fmt.Sprintf(`
+		SELECT DISTINCT talkgroup_group, source_id
+		FROM call_talkgroup_index
+		WHERE source_id <> '' AND talkgroup_group IN (%s)
+		ORDER BY talkgroup_group ASC, source_id ASC`, strings.Join(placeholders, ",")), args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var group string
+		var sourceID string
+		if err := rows.Scan(&group, &sourceID); err != nil {
+			return nil, err
+		}
+		out[group] = append(out[group], sourceID)
+	}
+	return out, rows.Err()
 }
 
 // GetRadioSet returns a single radio set by ID, scoped to the given user.

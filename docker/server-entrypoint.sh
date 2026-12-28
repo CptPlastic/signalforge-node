@@ -1,15 +1,37 @@
 #!/bin/sh
 set -eu
 
-# Plesk/webspace stacks mount .env.production beside compose. Source it here so auth
-# vars survive compose interpolation quirks (empty ${AUTH_*} overrides env_file).
-for env_file in /stack/.env.production /stack/.env; do
-  if [ -f "$env_file" ]; then
-    set -a
-    # shellcheck disable=SC1090
-    . "$env_file"
-    set +a
+# Restore keys that compose left empty. A blank `environment:` pass-through
+# overrides service env_file values, which silently disabled password login
+# when stacks were started without --env-file.
+load_missing_env_file() {
+  file="$1"
+  if [ ! -f "$file" ]; then
+    return 0
   fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=$(printf '%s' "$line" | tr -d '\r')
+    case "$line" in
+      ''|\#*) continue ;;
+    esac
+    key=${line%%=*}
+    value=${line#*=}
+    case "$key" in
+      ''|*[!A-Za-z0-9_]*|[0-9]*) continue ;;
+    esac
+    case "$value" in
+      \"*\") value=${value#\"}; value=${value%\"} ;;
+      \'*\') value=${value#\'}; value=${value%\'} ;;
+    esac
+    current=$(eval "printf '%s' \"\${$key-}\"")
+    if [ -z "$current" ]; then
+      export "$key=$value"
+    fi
+  done < "$file"
+}
+
+for env_file in /stack/.env.production /stack/.env.peer /stack/.env; do
+  load_missing_env_file "$env_file"
 done
 
 mkdir -p /data /data/call-archive /etc/signalforge
